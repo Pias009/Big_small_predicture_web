@@ -1,0 +1,6 @@
+{
+  "name": "ApexPredict - Real-Time Big/Small Prediction Engine",
+  "description": "High-frequency real-time Big/Small prediction market with live pari-mutuel odds, sub-second countdown intervals, and an institutional admin risk monitor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
