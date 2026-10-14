@@ -9,9 +9,8 @@ import { RouletteWheel } from './GameArt';
 interface BannerCarouselProps {
   nextDrawSeconds: number;
   recentRounds: Round[];
+  /** Every banner leads to the Big/Small table. */
   onPlay: () => void;
-  onCashier: () => void;
-  onSoon: (what: string) => void;
 }
 
 const formatClock = (sec: number) =>
@@ -38,7 +37,7 @@ interface Slide {
 
 const AUTOPLAY_MS = 5500;
 
-export const BannerCarousel: React.FC<BannerCarouselProps> = ({ nextDrawSeconds, recentRounds, onPlay, onCashier, onSoon }) => {
+export const BannerCarousel: React.FC<BannerCarouselProps> = ({ nextDrawSeconds, recentRounds, onPlay }) => {
   const trackRef = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -87,8 +86,8 @@ export const BannerCarousel: React.FC<BannerCarouselProps> = ({ nextDrawSeconds,
         </>
       ),
       body: 'Double your first chip purchase and hit the tables.',
-      cta: 'Claim bonus',
-      onCta: onCashier,
+      cta: 'Claim & play',
+      onCta: onPlay,
       fine: 'T&Cs apply · 18+',
       bg: 'bg-[radial-gradient(120%_120%_at_85%_30%,#1c6b47_0%,#06281a_50%,#020c08_100%)]',
       art: (
@@ -110,8 +109,8 @@ export const BannerCarousel: React.FC<BannerCarouselProps> = ({ nextDrawSeconds,
         </>
       ),
       body: 'A slice of yesterday’s losses back in your stack, every morning.',
-      cta: 'Learn more',
-      onCta: () => onSoon('Daily cashback'),
+      cta: 'Play now',
+      onCta: onPlay,
       fine: 'T&Cs apply · 18+',
       bg: 'bg-[radial-gradient(120%_120%_at_85%_30%,#23366e_0%,#0a1230_50%,#03060f_100%)]',
       art: (
@@ -134,8 +133,8 @@ export const BannerCarousel: React.FC<BannerCarouselProps> = ({ nextDrawSeconds,
         </>
       ),
       body: 'Faster cashouts, a personal host and invitations to private tables.',
-      cta: 'Join the club',
-      onCta: () => onSoon('VIP club'),
+      cta: 'Play now',
+      onCta: onPlay,
       bg: 'bg-[radial-gradient(120%_120%_at_85%_30%,#4d2380_0%,#1a0a33_50%,#07030f_100%)]',
       art: (
         <>
@@ -153,9 +152,9 @@ export const BannerCarousel: React.FC<BannerCarouselProps> = ({ nextDrawSeconds,
           Roulette <span className="text-gold-300">is coming</span>
         </>
       ),
-      body: 'The European wheel joins the floor. Be first at the table.',
-      cta: 'Notify me',
-      onCta: () => onSoon('Roulette'),
+      body: 'The European wheel joins the floor soon. Warm up at Big/Small tonight.',
+      cta: 'Play Big/Small',
+      onCta: onPlay,
       bg: 'bg-[radial-gradient(120%_120%_at_85%_30%,#14523a_0%,#062016_50%,#010604_100%)]',
       art: <RouletteWheel className="absolute -right-[40%] top-1/2 h-[96%] -translate-y-1/2 drop-shadow-[0_10px_30px_rgb(0_0_0/0.7)] sm:-right-[8%] sm:h-[112%]" />,
     },
@@ -207,7 +206,8 @@ export const BannerCarousel: React.FC<BannerCarouselProps> = ({ nextDrawSeconds,
             role="group"
             aria-roledescription="slide"
             aria-label={`${i + 1} of ${slides.length}`}
-            className={`relative flex min-h-[220px] w-full shrink-0 snap-center overflow-hidden sm:min-h-[270px] lg:min-h-[310px] ${s.bg}`}
+            onClick={s.onCta}
+            className={`relative flex min-h-[220px] w-full shrink-0 cursor-pointer snap-center overflow-hidden sm:min-h-[270px] lg:min-h-[310px] ${s.bg}`}
           >
             {/* Art sits on the right half, text on the left */}
             <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-[42%] sm:w-[46%]">

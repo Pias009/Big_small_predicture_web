@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { io, Socket } from 'socket.io-client';
 import confetti from 'canvas-confetti';
 import { motion, AnimatePresence } from 'motion/react';
 import { CheckCircle2, AlertCircle, Info } from 'lucide-react';
@@ -31,6 +30,7 @@ import { ResultPopup, ResultPopupData } from './components/ResultPopup';
 import { MobileTabBar, MobileTab } from './components/MobileTabBar';
 import { Lobby } from './components/lobby/Lobby';
 import { soundEffects } from './utils/audio';
+import { connectGame, type GameSocket } from './engine/localSocket';
 
 const INTERVALS: IntervalSeconds[] = [30, 60, 180, 300];
 
@@ -39,7 +39,9 @@ type Route = 'lobby' | 'game';
 const parseRoute = (): Route => (window.location.hash.replace(/^#\/?/, '') === 'big-small' ? 'game' : 'lobby');
 
 export default function App() {
-  const socketRef = useRef<Socket | null>(null);
+  const socketRef = useRef<GameSocket | null>(null);
+  // Last user the game confirmed, so a fresh connection can rebind to them
+  const boundUserRef = useRef<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [activeInterval, setActiveInterval] = useState<IntervalSeconds>(30);
   const [viewMode, setViewMode] = useState<'player' | 'admin'>('player');
@@ -137,41 +139,25 @@ export default function App() {
     }, 4000);
   };
 
-  // Socket setup
+  // Game connection: the real server when reachable, otherwise the in-browser engine
   useEffect(() => {
-    // Initial fetch to populate fast
-    fetch('/api/state')
-      .then((res) => res.json())
-      .then((data: StateSyncPayload) => {
-        if (data) {
-          setCurrentUser(data.currentUser);
-          setUsersList(data.usersList || []);
-          setSettings(data.settings);
-          setStats(data.stats);
-          setRounds(data.rounds);
-          setRecentHistory(data.recentHistory);
-          setUserBets(data.userBets || []);
-          setAllRoundsAudit(data.allRecentRoundsAudit || []);
-          if (data.liveFeed) {
-            setLiveFeed(data.liveFeed);
-          }
+    let cancelled = false;
+    let active: GameSocket | null = null;
 
-          const initialTimers: any = {};
-          INTERVALS.forEach((sec) => {
-            if (data.rounds[sec]) {
-              initialTimers[sec] = data.rounds[sec].remaining_seconds;
-            }
-          });
-          setIntervalTimers((prev) => ({ ...prev, ...initialTimers }));
-        }
-      })
-      .catch((err) => console.error('Initial state fetch error:', err));
+    connectGame().then((socket) => {
+      if (cancelled) {
+        socket.disconnect();
+        return;
+      }
+      active = socket;
+      socketRef.current = socket;
+      bind(socket);
+    });
 
-    const socket = io();
-    socketRef.current = socket;
-
+    function bind(socket: GameSocket) {
     socket.on('connect', () => {
       setIsConnected(true);
+      if (boundUserRef.current) socket.emit('SWITCH_USER', { userId: boundUserRef.current });
     });
 
     socket.on('disconnect', () => {
@@ -180,6 +166,7 @@ export default function App() {
 
     // STATE_SYNC
     socket.on('STATE_SYNC', (data: StateSyncPayload) => {
+      boundUserRef.current = data.currentUser.id;
       setCurrentUser(data.currentUser);
       setUsersList(data.usersList || []);
       setSettings(data.settings);
@@ -191,6 +178,11 @@ export default function App() {
       if (data.liveFeed) {
         setLiveFeed(data.liveFeed);
       }
+      const timers = {} as Record<IntervalSeconds, number>;
+      INTERVALS.forEach((sec) => {
+        if (data.rounds[sec]) timers[sec] = data.rounds[sec].remaining_seconds;
+      });
+      setIntervalTimers((prev) => ({ ...prev, ...timers }));
     });
 
     // TIMER_TICK
@@ -285,15 +277,8 @@ export default function App() {
     socket.on('BET_ERROR', (data: { message: string }) => {
       soundEffects.lockWarning();
       notify('error', data.message);
-      // Re-sync authoritative balance from server if bet was rejected
-      fetch(`/api/state?userId=${currentUser.id}`)
-        .then((res) => res.json())
-        .then((state) => {
-          if (state?.currentUser) {
-            setCurrentUser(state.currentUser);
-          }
-        })
-        .catch(() => {});
+      // Re-sync the authoritative balance after a rejected bet
+      socket.emit('SWITCH_USER', { userId: currentUser.id });
     });
 
     // ROUND_RESULT
@@ -414,8 +399,11 @@ export default function App() {
       );
     });
 
+    }
+
     return () => {
-      socket.disconnect();
+      cancelled = true;
+      active?.disconnect();
     };
   }, [activeInterval, currentUser.id]);
 

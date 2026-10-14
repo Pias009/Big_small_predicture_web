@@ -106,12 +106,10 @@ export const Lobby: React.FC<LobbyProps> = ({
           nextDrawSeconds={intervalTimers[30] ?? 30}
           recentRounds={recentRounds}
           onPlay={() => onPlay(30)}
-          onCashier={onOpenCashier}
-          onSoon={(what) => notify('info', `${what} is coming soon`)}
         />
 
         {/* Floor stats + live ticker */}
-        <section aria-label="Casino floor" className="surface overflow-hidden rounded-3xl">
+        <section aria-label="Casino floor" onClick={() => onPlay(30)} className="surface cursor-pointer overflow-hidden rounded-3xl transition-colors hover:border-gold-400/60">
           <div className="grid grid-cols-3 divide-x divide-gold-500/15">
             {[
               { label: 'Players online', value: stats.activePlayers.toLocaleString(), Icon: Users },
@@ -156,7 +154,7 @@ export const Lobby: React.FC<LobbyProps> = ({
         <section aria-label="Live now" className="board relative overflow-hidden rounded-3xl p-4 sm:p-6">
           <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-big-600/25 blur-3xl" />
           <div className="relative flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex items-center gap-4">
+            <button onClick={() => onPlay(30)} aria-label="Play Big/Small" className="flex items-center gap-4 rounded-2xl text-left">
               <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-2xl border border-gold-500/50 bg-[radial-gradient(120%_120%_at_30%_20%,#8f1520,#2a0508)]">
                 <GameArt kind="bigsmall" />
               </div>
@@ -175,7 +173,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                   {recentRounds.length === 0 && <span className="text-xs text-fg-dim">Numbers 0–9 · first draw soon</span>}
                 </div>
               </div>
-            </div>
+            </button>
 
             <div className="lg:w-[52%]">
               <p className="mb-2 text-xs text-fg-dim">Choose a table to join</p>
@@ -197,6 +195,12 @@ export const Lobby: React.FC<LobbyProps> = ({
                   );
                 })}
               </div>
+              <button
+                onClick={() => onPlay(30)}
+                className="btn-gold mt-3 h-12 w-full rounded-2xl font-display text-sm font-bold uppercase tracking-[0.1em] transition-transform active:scale-[0.98]"
+              >
+                Play Big/Small now
+              </button>
             </div>
           </div>
         </section>
@@ -224,6 +228,29 @@ export const Lobby: React.FC<LobbyProps> = ({
           </div>
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+            {(category === 'all' || category === 'live') && (
+              <motion.button
+                key="bigsmall"
+                layout
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3 }}
+                onClick={() => onPlay(30)}
+                className="group overflow-hidden rounded-2xl border border-gold-400/80 bg-ink-900 text-left shadow-[0_0_24px_-8px_rgb(233_194_91/0.6)] transition-[border-color,transform] duration-200 hover:-translate-y-1 hover:border-gold-300 active:scale-[0.98]"
+              >
+                <div className="relative aspect-[4/3] bg-[radial-gradient(120%_90%_at_50%_20%,#8f1520,#2a0508)]">
+                  <GameArt kind="bigsmall" />
+                  <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-[#0f8a4f] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white ring-1 ring-[#3ddc84]">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+                    Live
+                  </span>
+                </div>
+                <div className="border-t border-gold-500/30 px-3 py-2.5">
+                  <span className="block truncate font-display text-[14px] font-semibold tracking-[0.03em] text-gold-200">Big / Small</span>
+                  <span className="block truncate text-xs text-fg-muted">Play now · draws every 30s</span>
+                </div>
+              </motion.button>
+            )}
             {games.map((g, i) => (
               <motion.button
                 key={g.id}
@@ -257,7 +284,7 @@ export const Lobby: React.FC<LobbyProps> = ({
             {PROMOS.map(({ title, body, Icon, tint }) => (
               <button
                 key={title}
-                onClick={() => notify('info', `${title} is coming soon`)}
+                onClick={() => onPlay(30)}
                 className={`relative w-[78%] shrink-0 snap-start overflow-hidden rounded-2xl border border-gold-500/35 bg-gradient-to-br p-4 text-left transition-colors hover:border-gold-300 sm:w-[46%] lg:w-auto ${tint}`}
               >
                 <Icon className="absolute -right-3 -top-3 h-24 w-24 text-gold-300/15" strokeWidth={1.2} />
@@ -266,7 +293,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </span>
                 <span className="block font-display text-base font-bold tracking-[0.03em] text-fg">{title}</span>
                 <span className="mt-1 block text-sm leading-snug text-fg-muted">{body}</span>
-                <span className="mt-3 inline-block text-xs font-semibold uppercase tracking-[0.14em] text-gold-300">Coming soon</span>
+                <span className="mt-3 inline-block text-xs font-semibold uppercase tracking-[0.14em] text-gold-300">Play Big/Small →</span>
               </button>
             ))}
           </div>
