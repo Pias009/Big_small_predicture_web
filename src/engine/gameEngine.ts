@@ -6,6 +6,7 @@
  *  - the browser (see localSocket.ts) when no game server is reachable, e.g. a static Vercel deploy.
  */
 import type {
+  BetPick,
   Choice,
   IntervalSeconds,
   Round,
@@ -17,6 +18,7 @@ import type {
   OddsUpdatePayload,
   StateSyncPayload,
 } from '../types/game.ts';
+import { payoutMultiplier } from './wingo.ts';
 
 export const INTERVALS: IntervalSeconds[] = [30, 60, 180, 300];
 
@@ -289,44 +291,38 @@ export class GameEngine {
 
     const userOutcomes: Record<
       string,
-      { outcome: 'won' | 'lost'; winAmount: number; lossAmount: number; choice: Choice; stake: number; multiplier: number }
+      { outcome: 'won' | 'lost'; winAmount: number; lossAmount: number; choice: BetPick; stake: number; multiplier: number }
     > = {};
 
     let totalUserPayout = 0;
     for (const bet of roundBets) {
-      const existing = userOutcomes[bet.user_id];
-      if (bet.choice === winningChoice) {
-        const payout = Number((bet.amount * winningMultiplier).toFixed(2));
-        bet.payout = payout;
-        bet.status = 'won';
-        totalUserPayout += payout;
+      const sizeMult = bet.choice === 'BIG' ? multBig : multSmall;
+      const mult = payoutMultiplier(bet.choice, winningDigit, sizeMult);
+      const payout = Number((bet.amount * mult).toFixed(2));
+      bet.payout = payout;
+      bet.status = payout > 0 ? 'won' : 'lost';
+      totalUserPayout += payout;
 
+      if (payout > 0) {
         const user = this.users.get(bet.user_id);
         if (user) user.balance = Number((user.balance + payout).toFixed(2));
+      }
 
-        if (existing) {
-          existing.winAmount = Number((existing.winAmount + payout).toFixed(2));
-          existing.stake = Number((existing.stake + bet.amount).toFixed(2));
-        } else {
-          userOutcomes[bet.user_id] = {
-            outcome: 'won', winAmount: payout, lossAmount: 0, choice: bet.choice, stake: bet.amount, multiplier: winningMultiplier,
-          };
-        }
+      const o = (userOutcomes[bet.user_id] ??= {
+        outcome: 'lost', winAmount: 0, lossAmount: 0, choice: bet.choice, stake: 0, multiplier: mult,
+      });
+      o.stake = Number((o.stake + bet.amount).toFixed(2));
+      if (payout > 0) {
+        o.winAmount = Number((o.winAmount + payout).toFixed(2));
+        o.outcome = 'won';
+        o.multiplier = mult;
+        o.choice = bet.choice; // report the pick that paid
       } else {
-        bet.payout = 0;
-        bet.status = 'lost';
-        if (existing) {
-          existing.lossAmount = Number((existing.lossAmount + bet.amount).toFixed(2));
-          existing.stake = Number((existing.stake + bet.amount).toFixed(2));
-        } else {
-          userOutcomes[bet.user_id] = {
-            outcome: 'lost', winAmount: 0, lossAmount: bet.amount, choice: bet.choice, stake: bet.amount, multiplier: winningMultiplier,
-          };
-        }
+        o.lossAmount = Number((o.lossAmount + bet.amount).toFixed(2));
       }
     }
 
-    const userBetsTotal = totalBigStake + totalSmallStake;
+    const userBetsTotal = roundBets.reduce((sum, b) => sum + b.amount, 0);
     const houseProfit = Number((totalPool * houseEdgePercent + (userBetsTotal - totalUserPayout)).toFixed(2));
 
     round.winning_choice = winningChoice;
@@ -406,10 +402,13 @@ export class GameEngine {
         this.calculateOdds(interval);
         this.broadcastOdds(interval);
         this.broadcastAdminFeed(interval);
+        const roll = Math.random();
+        const feedPick: BetPick =
+          roll < 0.7 ? botChoice : roll < 0.9 ? (['GREEN', 'RED', 'VIOLET'] as const)[Math.floor(Math.random() * 3)] : (`N${Math.floor(Math.random() * 10)}` as BetPick);
         this.emit('LIVE_PEER_BET', {
           id: uid(),
           username: PEER_NAMES[Math.floor(Math.random() * PEER_NAMES.length)],
-          choice: botChoice,
+          choice: feedPick,
           amount: botAmount,
           time: timeLabel(),
           intervalSeconds: interval,
@@ -446,7 +445,7 @@ export class GameEngine {
     };
   }
 
-  placeBet(payload: { userId: string; intervalSeconds?: IntervalSeconds; choice: Choice; amount: number }): PlaceBetResult {
+  placeBet(payload: { userId: string; intervalSeconds?: IntervalSeconds; choice: BetPick; amount: number }): PlaceBetResult {
     const user = this.users.get(payload.userId);
     if (!user) return { ok: false, message: 'User account not found' };
 
@@ -464,8 +463,9 @@ export class GameEngine {
     }
 
     user.balance = Number((user.balance - amount).toFixed(2));
+    // Size bets feed the pari-mutuel pools; colour and number bets are fixed-odds
     if (payload.choice === 'BIG') round.total_big_pool = Number((round.total_big_pool + amount).toFixed(2));
-    else round.total_small_pool = Number((round.total_small_pool + amount).toFixed(2));
+    else if (payload.choice === 'SMALL') round.total_small_pool = Number((round.total_small_pool + amount).toFixed(2));
 
     const bet: Bet = {
       id: uid(),
@@ -557,6 +557,17 @@ export class GameEngine {
 
   forceSettleNow(payload: { intervalSeconds?: IntervalSeconds }) {
     this.settleRound(payload.intervalSeconds || 30);
+  }
+
+  /** Create a player account on first sign-in; existing accounts are left untouched. */
+  ensureUser(id: string, username: string, startingBalance = 1000): User {
+    let user = this.users.get(id);
+    if (!user) {
+      user = { id, username, balance: startingBalance, role: 'player', createdAt: new Date().toISOString() };
+      this.users.set(id, user);
+      this.emit('USER_UPDATED', user);
+    }
+    return user;
   }
 
   topUp(userId: string, amount: number): User | null {

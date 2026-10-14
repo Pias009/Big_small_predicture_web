@@ -104,6 +104,15 @@ export class LocalSocket implements GameSocket {
       case 'ADMIN_FORCE_SETTLE_NOW':
         engine.forceSettleNow(payload);
         break;
+      case 'ENSURE_USER': {
+        if (!payload.userId || !payload.username) break;
+        const saved = storage.get<Record<string, number>>(BALANCES_KEY, {});
+        engine.ensureUser(payload.userId, payload.username, saved[payload.userId] ?? 1000);
+        this.userId = payload.userId;
+        storage.set(USER_KEY, this.userId);
+        this.dispatch('STATE_SYNC', engine.getFullState(this.userId));
+        break;
+      }
       case 'SWITCH_USER':
         if (engine.hasUser(payload.userId)) {
           this.userId = payload.userId;

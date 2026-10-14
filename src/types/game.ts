@@ -1,4 +1,7 @@
 export type Choice = 'BIG' | 'SMALL';
+export type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+/** Everything a player can bet on in WinGo: size, colour or an exact number (`N0`–`N9`). */
+export type BetPick = Choice | 'GREEN' | 'RED' | 'VIOLET' | `N${Digit}`;
 export type RoundStatus = 'open' | 'locked' | 'settled' | 'paused';
 export type UserRole = 'player' | 'admin';
 export type SettledBy = 'algorithm' | 'admin_override';
@@ -19,7 +22,7 @@ export interface Bet {
   round_id: string;
   user_id: string;
   username: string;
-  choice: Choice;
+  choice: BetPick;
   amount: number;
   payout: number;
   created_at: string;
@@ -80,7 +83,7 @@ export interface RoundResultPayload {
       outcome: 'won' | 'lost';
       winAmount: number;
       lossAmount: number;
-      choice: Choice;
+      choice: BetPick;
       stake: number;
       multiplier: number;
     }
@@ -127,7 +130,7 @@ export interface StateSyncPayload {
 export interface LiveFeedBet {
   id: string;
   username: string;
-  choice: Choice;
+  choice: BetPick;
   amount: number;
   time: string;
   intervalSeconds: IntervalSeconds;

@@ -3,7 +3,7 @@ import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { Choice, IntervalSeconds, GameSettings } from './src/types/game.ts';
+import type { BetPick, Choice, IntervalSeconds, GameSettings } from './src/types/game.ts';
 import { GameEngine } from './src/engine/gameEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -48,7 +48,7 @@ io.on('connection', (socket) => {
 
   socket.on(
     'PLACE_BET',
-    (payload: { userId?: string; roundId?: string; intervalSeconds?: IntervalSeconds; choice: Choice; amount: number }) => {
+    (payload: { userId?: string; roundId?: string; intervalSeconds?: IntervalSeconds; choice: BetPick; amount: number }) => {
       try {
         const result = engine.placeBet({ ...payload, userId: payload.userId || boundUserId });
         if (result.ok) {
@@ -79,6 +79,14 @@ io.on('connection', (socket) => {
 
   socket.on('ADMIN_FORCE_SETTLE_NOW', (payload: { intervalSeconds?: IntervalSeconds }) => {
     engine.forceSettleNow(payload);
+  });
+
+  // Signed-in players are created on first contact, then bound to this connection
+  socket.on('ENSURE_USER', (payload: { userId: string; username: string }) => {
+    if (!payload?.userId || !payload.username) return;
+    engine.ensureUser(payload.userId, payload.username);
+    boundUserId = payload.userId;
+    socket.emit('STATE_SYNC', engine.getFullState(boundUserId));
   });
 
   socket.on('SWITCH_USER', (payload: { userId: string }) => {

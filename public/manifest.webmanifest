@@ -1,0 +1,11 @@
+{
+  "name": "Apex — WinGo & Big/Small",
+  "short_name": "Apex",
+  "start_url": "/#/",
+  "display": "standalone",
+  "background_color": "#f4f2fa",
+  "theme_color": "#ffc21a",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

@@ -1,90 +1,83 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { motion, AnimatePresence } from 'motion/react';
-import { CheckCircle2, AlertCircle, Info } from 'lucide-react';
+import { MotionConfig } from 'motion/react';
+import { Download, Headset, KeyRound, Megaphone, ArrowUpFromLine } from 'lucide-react';
 import type {
-  Choice,
-  IntervalSeconds,
-  Round,
-  Bet,
-  User,
-  GameSettings,
-  PlatformStats,
   AdminLiveFeedPayload,
+  Bet,
+  BetPick,
+  Choice,
+  GameSettings,
+  IntervalSeconds,
+  LiveFeedBet,
   OddsUpdatePayload,
+  PlatformStats,
+  Round,
   RoundResultPayload,
   StateSyncPayload,
-  LiveFeedBet,
+  User,
 } from './types/game';
-import { Header } from './components/Header';
-import { RoundHero } from './components/RoundHero';
-import { BettingPanel } from './components/BettingPanel';
-import { HistoryRibbon } from './components/HistoryRibbon';
-import { UserBetsLedger } from './components/UserBetsLedger';
-import { RoadmapTrends } from './components/RoadmapTrends';
-import { LivePeerBets } from './components/LivePeerBets';
 import { AdminDashboard } from './components/AdminDashboard';
-import { DepositModal } from './components/DepositModal';
-import { RoundDetailModal } from './components/RoundDetailModal';
-import { ResultPopup, ResultPopupData } from './components/ResultPopup';
-import { MobileTabBar, MobileTab } from './components/MobileTabBar';
-import { Lobby } from './components/lobby/Lobby';
-import { soundEffects } from './utils/audio';
 import { connectGame, type GameSocket } from './engine/localSocket';
+import { payoutMultiplier, periodOf, pickLabel } from './engine/wingo';
+import { getAccount, getSession, logout, type Session } from './auth/auth';
+import { soundEffects } from './utils/audio';
+import { BottomNav, type NavTab } from './ui/BottomNav';
+import { DepositSheet, InfoSheet, ResultDialog, SoonSheet, Toast, type ResultData } from './ui/Dialogs';
+import type { GameTile } from './ui/catalog';
+import { money } from './ui/format';
+import { HomePage } from './pages/HomePage';
+import { AuthPage } from './pages/AuthPage';
+import { WinGoPage } from './pages/wingo/WinGoPage';
+import { AccountPage } from './pages/AccountPage';
+import { PromoPage } from './pages/PromoPage';
 
 const INTERVALS: IntervalSeconds[] = [30, 60, 180, 300];
 
-// Hash routes: `#/` is the casino lobby, `#/big-small` is the game table.
-type Route = 'lobby' | 'game';
-const parseRoute = (): Route => (window.location.hash.replace(/^#\/?/, '') === 'big-small' ? 'game' : 'lobby');
+const NOTICE =
+  'Welcome to Apex! WinGo draws every 30 seconds, 1, 3 and 5 minutes · Betting closes 5 seconds before each draw · 18+ · Play responsibly';
+
+/* ------------------------------------------------------------------ routing */
+
+type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'admin';
+const PROTECTED: Route[] = ['wingo', 'account'];
+
+const parseHash = (): { route: Route; next?: Route } => {
+  const raw = window.location.hash.replace(/^#\/?/, '');
+  const [path, query] = raw.split('?');
+  const next = new URLSearchParams(query || '').get('next') as Route | null;
+  const map: Record<string, Route> = {
+    '': 'home',
+    login: 'login',
+    register: 'register',
+    wingo: 'wingo',
+    'big-small': 'wingo',
+    account: 'account',
+    activity: 'activity',
+    promotion: 'promotion',
+    admin: 'admin',
+  };
+  return { route: map[path] ?? 'home', next: next ?? undefined };
+};
+
+const go = (route: Route, next?: Route) => {
+  const path = route === 'home' ? '' : route;
+  window.location.hash = `#/${path}${next ? `?next=${next}` : ''}`;
+};
+
+/* ------------------------------------------------------------------ app */
+
+type Note = { type: 'success' | 'error' | 'info'; message: string };
 
 export default function App() {
+  const [{ route, next }, setLocation] = useState(parseHash);
+  const [session, setSession] = useState<Session | null>(getSession);
+
   const socketRef = useRef<GameSocket | null>(null);
-  // Last user the game confirmed, so a fresh connection can rebind to them
-  const boundUserRef = useRef<string | null>(null);
-  const [isConnected, setIsConnected] = useState(false);
+  const [connected, setConnected] = useState(false);
   const [activeInterval, setActiveInterval] = useState<IntervalSeconds>(30);
-  const [viewMode, setViewMode] = useState<'player' | 'admin'>('player');
-  const [mobileTab, setMobileTab] = useState<MobileTab>('arena');
-  const [route, setRoute] = useState<Route>(parseRoute);
-  // Socket handlers read the route without re-subscribing
-  const routeRef = useRef(route);
-  routeRef.current = route;
 
-  useEffect(() => {
-    const onHashChange = () => {
-      setRoute(parseRoute());
-      window.scrollTo({ top: 0 });
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
-
-  const navigate = (to: Route) => {
-    window.location.hash = to === 'game' ? '#/big-small' : '#/';
-  };
-  const [roundResultPopupData, setRoundResultPopupData] = useState<ResultPopupData | null>(null);
-  const [balanceDelta, setBalanceDelta] = useState<{ amount: number; type: 'plus' | 'minus'; id: number } | null>(null);
-  const [livePeerBets, setLivePeerBets] = useState<LiveFeedBet[]>([]);
-
-  const triggerBalanceDelta = (amount: number, type: 'plus' | 'minus') => {
-    if (amount <= 0) return;
-    const newId = Date.now();
-    setBalanceDelta({ amount, type, id: newId });
-    setTimeout(() => {
-      setBalanceDelta((prev) => (prev && prev.id === newId ? null : prev));
-    }, 2500);
-  };
-
-  // Core Data
-  const [currentUser, setCurrentUser] = useState<User>({
-    id: 'user-1',
-    username: 'apex_trader',
-    balance: 5000.0,
-    role: 'player',
-    createdAt: new Date().toISOString(),
-  });
-  const [usersList, setUsersList] = useState<User[]>([]);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [settings, setSettings] = useState<GameSettings>({
     houseCutPercent: 5.0,
     adminMode: 'MAX_PROFIT',
@@ -92,54 +85,60 @@ export default function App() {
     isPaused: { 30: false, 60: false, 180: false, 300: false },
     marketBotsEnabled: true,
   });
-  const [stats, setStats] = useState<PlatformStats>({
-    totalVolume: 84520.0,
-    netAdminProfit: 7120.5,
-    activePlayers: 42,
-    currentOpenLiability: 0.0,
-  });
-
-  const [rounds, setRounds] = useState<Record<IntervalSeconds, Round>>({} as any);
-  const [recentHistory, setRecentHistory] = useState<Record<IntervalSeconds, Round[]>>({
-    30: [],
-    60: [],
-    180: [],
-    300: [],
-  });
-  const [intervalTimers, setIntervalTimers] = useState<Record<IntervalSeconds, number>>({
-    30: 30,
-    60: 60,
-    180: 180,
-    300: 300,
-  });
+  const [stats, setStats] = useState<PlatformStats>({ totalVolume: 0, netAdminProfit: 0, activePlayers: 0, currentOpenLiability: 0 });
+  const [rounds, setRounds] = useState<Record<IntervalSeconds, Round>>({} as Record<IntervalSeconds, Round>);
+  const [history, setHistory] = useState<Record<IntervalSeconds, Round[]>>({ 30: [], 60: [], 180: [], 300: [] });
+  const [timers, setTimers] = useState<Record<IntervalSeconds, number>>({ 30: 30, 60: 60, 180: 180, 300: 300 });
   const [userBets, setUserBets] = useState<Bet[]>([]);
-  const [allRoundsAudit, setAllRoundsAudit] = useState<Round[]>([]);
-  const [liveFeed, setLiveFeed] = useState<Record<IntervalSeconds, AdminLiveFeedPayload>>({} as any);
-  const [lastSettledResults, setLastSettledResults] = useState<
-    Record<IntervalSeconds, { winningChoice: Choice; winningDigit: number; multiplier: number } | null>
-  >({
-    30: null,
-    60: null,
-    180: null,
-    300: null,
-  });
+  const [audit, setAudit] = useState<Round[]>([]);
+  const [liveFeed, setLiveFeed] = useState<Record<IntervalSeconds, AdminLiveFeedPayload>>({} as Record<IntervalSeconds, AdminLiveFeedPayload>);
+  const [, setLiveBets] = useState<LiveFeedBet[]>([]);
 
-  // UI Modals & Notifications
-  const [isDepositOpen, setIsDepositOpen] = useState(false);
-  const [inspectingRound, setInspectingRound] = useState<Round | null>(null);
-  const [notification, setNotification] = useState<{
-    type: 'success' | 'error' | 'info';
-    message: string;
-  } | null>(null);
+  // Sheets and overlays
+  const [note, setNote] = useState<Note | null>(null);
+  const [result, setResult] = useState<ResultData | null>(null);
+  const [depositOpen, setDepositOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [noticeOpen, setNoticeOpen] = useState(false);
+  const [installHelpOpen, setInstallHelpOpen] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [soonItem, setSoonItem] = useState<GameTile | { name: string } | null>(null);
 
-  const notify = (type: 'success' | 'error' | 'info', message: string) => {
-    setNotification({ type, message });
-    setTimeout(() => {
-      setNotification((prev) => (prev?.message === message ? null : prev));
-    }, 4000);
-  };
+  // Socket handlers are bound once; they read live values through refs
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const intervalRef = useRef(activeInterval);
+  intervalRef.current = activeInterval;
+  const roundsRef = useRef(rounds);
+  roundsRef.current = rounds;
 
-  // Game connection: the real server when reachable, otherwise the in-browser engine
+  const notify = useCallback((type: Note['type'], message: string) => {
+    setNote({ type, message });
+    setTimeout(() => setNote((n) => (n?.message === message ? null : n)), 3200);
+  }, []);
+
+  /* ---------------- routing + auth guard */
+  useEffect(() => {
+    const onHash = () => {
+      setLocation(parseHash());
+      window.scrollTo({ top: 0 });
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  useEffect(() => {
+    if (PROTECTED.includes(route) && !session) go('login', route);
+  }, [route, session]);
+
+  /* ---------------- game connection */
+  const bindAccount = useCallback((socket: GameSocket | null, s: Session | null) => {
+    if (socket && s) socket.emit('ENSURE_USER', { userId: s.userId, username: s.username });
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     let active: GameSocket | null = null;
@@ -151,550 +150,346 @@ export default function App() {
       }
       active = socket;
       socketRef.current = socket;
-      bind(socket);
-    });
 
-    function bind(socket: GameSocket) {
-    socket.on('connect', () => {
-      setIsConnected(true);
-      if (boundUserRef.current) socket.emit('SWITCH_USER', { userId: boundUserRef.current });
-    });
-
-    socket.on('disconnect', () => {
-      setIsConnected(false);
-    });
-
-    // STATE_SYNC
-    socket.on('STATE_SYNC', (data: StateSyncPayload) => {
-      boundUserRef.current = data.currentUser.id;
-      setCurrentUser(data.currentUser);
-      setUsersList(data.usersList || []);
-      setSettings(data.settings);
-      setStats(data.stats);
-      setRounds(data.rounds);
-      setRecentHistory(data.recentHistory);
-      setUserBets(data.userBets || []);
-      setAllRoundsAudit(data.allRecentRoundsAudit || []);
-      if (data.liveFeed) {
-        setLiveFeed(data.liveFeed);
-      }
-      const timers = {} as Record<IntervalSeconds, number>;
-      INTERVALS.forEach((sec) => {
-        if (data.rounds[sec]) timers[sec] = data.rounds[sec].remaining_seconds;
+      socket.on('connect', () => {
+        setConnected(true);
+        bindAccount(socket, sessionRef.current);
       });
-      setIntervalTimers((prev) => ({ ...prev, ...timers }));
-    });
+      socket.on('disconnect', () => setConnected(false));
 
-    // TIMER_TICK
-    socket.on('TIMER_TICK', (payload: { roundId: string; intervalSeconds: IntervalSeconds; remainingSeconds: number; status: string }) => {
-      setIntervalTimers((prev) => ({
-        ...prev,
-        [payload.intervalSeconds]: payload.remainingSeconds,
-      }));
-
-      setRounds((prev) => {
-        const existing = prev[payload.intervalSeconds];
-        if (!existing) return prev;
-        return {
-          ...prev,
-          [payload.intervalSeconds]: {
-            ...existing,
-            id: payload.roundId,
-            remaining_seconds: payload.remainingSeconds,
-            status: payload.status as any,
-          },
-        };
+      socket.on('STATE_SYNC', (data: StateSyncPayload) => {
+        const mine = sessionRef.current && data.currentUser.id === sessionRef.current.userId;
+        setCurrentUser(mine ? data.currentUser : null);
+        setUserBets(mine ? data.userBets || [] : []);
+        setSettings(data.settings);
+        setStats(data.stats);
+        setRounds(data.rounds);
+        setHistory(data.recentHistory);
+        setAudit(data.allRecentRoundsAudit || []);
+        if (data.liveFeed) setLiveFeed(data.liveFeed);
+        const t = {} as Record<IntervalSeconds, number>;
+        INTERVALS.forEach((sec) => data.rounds[sec] && (t[sec] = data.rounds[sec].remaining_seconds));
+        setTimers((prev) => ({ ...prev, ...t }));
       });
 
-      // SFX for freeze window warning (closes before 5s)
-      if (payload.remainingSeconds === 5 && payload.intervalSeconds === activeInterval && routeRef.current === 'game') {
+      socket.on('TIMER_TICK', (p: { roundId: string; intervalSeconds: IntervalSeconds; remainingSeconds: number; status: Round['status'] }) => {
+        setTimers((prev) => ({ ...prev, [p.intervalSeconds]: p.remainingSeconds }));
+        setRounds((prev) => {
+          const r = prev[p.intervalSeconds];
+          return r ? { ...prev, [p.intervalSeconds]: { ...r, id: p.roundId, remaining_seconds: p.remainingSeconds, status: p.status } } : prev;
+        });
+        if (p.remainingSeconds === 5 && p.intervalSeconds === intervalRef.current && routeRef.current === 'wingo') {
+          soundEffects.lockWarning();
+        }
+      });
+
+      socket.on('NEW_ROUND', (r: Round) => {
+        setRounds((prev) => ({ ...prev, [r.interval_seconds]: r }));
+        setTimers((prev) => ({ ...prev, [r.interval_seconds]: r.remaining_seconds }));
+      });
+
+      socket.on('ODDS_UPDATE', (p: OddsUpdatePayload) => {
+        setRounds((prev) => {
+          const r = prev[p.intervalSeconds];
+          return r
+            ? {
+                ...prev,
+                [p.intervalSeconds]: { ...r, total_big_pool: p.totalBig, total_small_pool: p.totalSmall, multiplier_big: p.multiplierBig, multiplier_small: p.multiplierSmall },
+              }
+            : prev;
+        });
+      });
+
+      socket.on('ADMIN_LIVE_FEED', (p: AdminLiveFeedPayload) => setLiveFeed((prev) => ({ ...prev, [p.intervalSeconds]: p })));
+      socket.on('SETTINGS_UPDATED', (s: GameSettings) => setSettings(s));
+      socket.on('USER_UPDATED', (u: User) => {
+        if (u.id === sessionRef.current?.userId) setCurrentUser(u);
+      });
+      socket.on('LIVE_PEER_BET', (b: LiveFeedBet) => setLiveBets((prev) => [b, ...prev.slice(0, 25)]));
+
+      socket.on('BET_CONFIRMED', (d: { bet: Bet; updatedBalance: number }) => {
+        setUserBets((prev) => [d.bet, ...prev]);
+        setCurrentUser((u) => (u ? { ...u, balance: d.updatedBalance } : u));
+        notify('success', `Bet placed: ${money(d.bet.amount)} on ${pickLabel(d.bet.choice)}`);
+      });
+
+      socket.on('BET_ERROR', (d: { message: string }) => {
         soundEffects.lockWarning();
-      }
-    });
-
-    // NEW_ROUND (Immediate rollover)
-    socket.on('NEW_ROUND', (newRound: Round) => {
-      setRounds((prev) => ({
-        ...prev,
-        [newRound.interval_seconds]: newRound,
-      }));
-      setIntervalTimers((prev) => ({
-        ...prev,
-        [newRound.interval_seconds]: newRound.remaining_seconds,
-      }));
-    });
-
-    // ODDS_UPDATE
-    socket.on('ODDS_UPDATE', (payload: OddsUpdatePayload) => {
-      setRounds((prev) => {
-        const existing = prev[payload.intervalSeconds];
-        if (!existing) return prev;
-        return {
-          ...prev,
-          [payload.intervalSeconds]: {
-            ...existing,
-            total_big_pool: payload.totalBig,
-            total_small_pool: payload.totalSmall,
-            multiplier_big: payload.multiplierBig,
-            multiplier_small: payload.multiplierSmall,
-          },
-        };
+        notify('error', d.message);
+        bindAccount(socket, sessionRef.current);
       });
-    });
 
-    // ADMIN_LIVE_FEED
-    socket.on('ADMIN_LIVE_FEED', (payload: AdminLiveFeedPayload) => {
-      setLiveFeed((prev) => ({
-        ...prev,
-        [payload.intervalSeconds]: payload,
-      }));
-    });
-
-    // SETTINGS_UPDATED
-    socket.on('SETTINGS_UPDATED', (newSettings: GameSettings) => {
-      setSettings(newSettings);
-    });
-
-    // USER_UPDATED
-    socket.on('USER_UPDATED', (updatedUser: User) => {
-      setCurrentUser((prev) => (prev.id === updatedUser.id ? updatedUser : prev));
-      setUsersList((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
-    });
-
-    // LIVE_PEER_BET
-    socket.on('LIVE_PEER_BET', (peerBet: LiveFeedBet) => {
-      setLivePeerBets((prev) => [peerBet, ...prev.slice(0, 25)]);
-    });
-
-    // BET_CONFIRMED
-    socket.on('BET_CONFIRMED', (data: { bet: Bet; updatedBalance: number }) => {
-      setUserBets((prev) => [data.bet, ...prev]);
-      setCurrentUser((prev) => ({ ...prev, balance: data.updatedBalance }));
-      notify('success', `Bet accepted: $${data.bet.amount} on ${data.bet.choice === 'BIG' ? 'Big' : 'Small'}`);
-    });
-
-    // BET_ERROR
-    socket.on('BET_ERROR', (data: { message: string }) => {
-      soundEffects.lockWarning();
-      notify('error', data.message);
-      // Re-sync the authoritative balance after a rejected bet
-      socket.emit('SWITCH_USER', { userId: currentUser.id });
-    });
-
-    // ROUND_RESULT
-    socket.on('ROUND_RESULT', (result: RoundResultPayload) => {
-      setLastSettledResults((prev) => ({
-        ...prev,
-        [result.intervalSeconds]: {
-          winningChoice: result.winningChoice,
-          winningDigit: result.winningDigit,
-          multiplier: result.multiplier,
-        },
-      }));
-
-      // Update recent history
-      setRecentHistory((prev) => {
-        const currentList = prev[result.intervalSeconds] || [];
-        const newRoundRecord: Round = {
-          id: result.roundId,
-          interval_seconds: result.intervalSeconds,
+      socket.on('ROUND_RESULT', (res: RoundResultPayload) => {
+        const settled = roundsRef.current[res.intervalSeconds];
+        const record: Round = {
+          ...(settled && settled.id === res.roundId ? settled : ({} as Round)),
+          id: res.roundId,
+          interval_seconds: res.intervalSeconds,
           status: 'settled',
-          total_big_pool: result.totalBig,
-          total_small_pool: result.totalSmall,
-          winning_choice: result.winningChoice,
-          winning_digit: result.winningDigit,
-          winning_multiplier: result.multiplier,
-          house_profit: result.houseProfit,
-          settled_by: result.settledBy,
-          starts_at: new Date().toISOString(),
-          ends_at: new Date().toISOString(),
+          total_big_pool: res.totalBig,
+          total_small_pool: res.totalSmall,
+          winning_choice: res.winningChoice,
+          winning_digit: res.winningDigit,
+          winning_multiplier: res.multiplier,
+          house_profit: res.houseProfit,
+          settled_by: res.settledBy,
           remaining_seconds: 0,
-          multiplier_big: result.multiplier,
-          multiplier_small: result.multiplier,
+          starts_at: settled?.id === res.roundId ? settled.starts_at : new Date(Date.now() - res.intervalSeconds * 1000).toISOString(),
+          ends_at: new Date().toISOString(),
+          multiplier_big: res.multiplier,
+          multiplier_small: res.multiplier,
         };
-        return {
-          ...prev,
-          [result.intervalSeconds]: [newRoundRecord, ...currentList.slice(0, 49)],
-        };
-      });
+        setHistory((prev) => ({ ...prev, [res.intervalSeconds]: [record, ...(prev[res.intervalSeconds] || []).slice(0, 49)] }));
 
-      // 1. Authoritative wallet balance update from server
-      if (result.userBalances && result.userBalances[currentUser.id] !== undefined) {
-        const authBalance = result.userBalances[currentUser.id];
-        setCurrentUser((prev) => ({ ...prev, balance: authBalance }));
-      }
-
-      // 2. Check current user outcome for this round
-      const myOutcome = result.userOutcomes?.[currentUser.id];
-
-      if (myOutcome) {
-        if (myOutcome.outcome === 'won') {
-          soundEffects.win();
-          confetti({
-            particleCount: 80,
-            spread: 70,
-            origin: { y: 0.6 },
-            colors: ['#f6dc8a', '#e9c25b', '#d4a537', '#d11f2a', '#f7f1de'],
-            disableForReducedMotion: true,
-          });
-          triggerBalanceDelta(myOutcome.winAmount, 'plus');
-          setRoundResultPopupData({
-            roundId: result.roundId,
-            intervalSeconds: result.intervalSeconds,
-            winningChoice: result.winningChoice,
-            winningDigit: result.winningDigit,
-            multiplier: result.multiplier,
-            userOutcome: 'won',
-            winAmount: myOutcome.winAmount,
-            lossAmount: 0,
-            playerChoice: myOutcome.choice,
-            totalStake: myOutcome.stake,
-            timestamp: Date.now(),
-          });
-        } else {
-          soundEffects.loss();
-          setRoundResultPopupData({
-            roundId: result.roundId,
-            intervalSeconds: result.intervalSeconds,
-            winningChoice: result.winningChoice,
-            winningDigit: result.winningDigit,
-            multiplier: result.multiplier,
-            userOutcome: 'lost',
-            winAmount: 0,
-            lossAmount: myOutcome.lossAmount,
-            playerChoice: myOutcome.choice,
-            totalStake: myOutcome.stake,
-            timestamp: Date.now(),
+        const me = sessionRef.current?.userId;
+        if (me && res.userBalances?.[me] !== undefined) {
+          setCurrentUser((u) => (u ? { ...u, balance: res.userBalances![me] } : u));
+        }
+        const mine = me ? res.userOutcomes?.[me] : undefined;
+        if (mine) {
+          const won = mine.outcome === 'won';
+          if (won) {
+            soundEffects.win();
+            confetti({ particleCount: 90, spread: 75, origin: { y: 0.55 }, colors: ['#ff5cb8', '#ffd23f', '#4dffa6', '#3ee6ff', '#a35cff'], disableForReducedMotion: true });
+          } else {
+            soundEffects.loss();
+          }
+          setResult({
+            key: `${res.roundId}-${Date.now()}`,
+            outcome: won ? 'won' : 'lost',
+            digit: res.winningDigit,
+            period: periodOf(record),
+            interval: res.intervalSeconds,
+            amount: won ? mine.winAmount : mine.lossAmount,
+            pick: mine.choice,
           });
         }
-      } else if (routeRef.current === 'game' && result.intervalSeconds === activeInterval) {
-        // Spectator at this table: brief, non-blocking result banner
-        setRoundResultPopupData({
-          roundId: result.roundId,
-          intervalSeconds: result.intervalSeconds,
-          winningChoice: result.winningChoice,
-          winningDigit: result.winningDigit,
-          multiplier: result.multiplier,
-          userOutcome: 'spectator',
-          winAmount: 0,
-          lossAmount: 0,
-          timestamp: Date.now(),
-        });
-      }
 
-      // 3. Update pending bets ledger
-      setUserBets((prev) =>
-        prev.map((bet) => {
-          if (bet.round_id === result.roundId && bet.status === 'pending') {
-            const isWinner = bet.choice === result.winningChoice;
-            const payout = isWinner ? Number((bet.amount * result.multiplier).toFixed(2)) : 0;
-            return {
-              ...bet,
-              status: isWinner ? 'won' : 'lost',
-              payout,
-            };
-          }
-          return bet;
-        })
-      );
+        // Same rule the engine settles with: size bets on the winning side pay the round multiplier
+        setUserBets((prev) =>
+          prev.map((b) => {
+            if (b.round_id !== res.roundId || b.status !== 'pending') return b;
+            const payout = Number((b.amount * payoutMultiplier(b.choice, res.winningDigit, res.multiplier)).toFixed(2));
+            return { ...b, status: payout > 0 ? 'won' : 'lost', payout };
+          })
+        );
+      });
     });
-
-    }
 
     return () => {
       cancelled = true;
       active?.disconnect();
     };
-  }, [activeInterval, currentUser.id]);
+  }, [bindAccount, notify]);
 
-  // Actions
-  const handlePlaceBet = (choice: Choice, amount: number) => {
-    if (!socketRef.current) return;
-    const currentRound = rounds[activeInterval];
-
-    if (currentUser.balance < amount) {
-      soundEffects.lockWarning();
-      notify('error', 'Insufficient funds in wallet');
-      return;
+  // Bind (or unbind) the game account whenever the session changes
+  useEffect(() => {
+    if (session) bindAccount(socketRef.current, session);
+    else {
+      setCurrentUser(null);
+      setUserBets([]);
     }
+  }, [session, bindAccount]);
 
-    const currentRemaining = intervalTimers[activeInterval] ?? (currentRound?.remaining_seconds ?? activeInterval);
-    if (currentRound && (currentRound.status === 'locked' || currentRemaining <= 5)) {
-      soundEffects.lockWarning();
-      notify('error', 'Betting is locked (closes 5s before round end)');
-      return;
-    }
+  /* ---------------- actions */
+  const requireLogin = (target: Route) => {
+    if (sessionRef.current) go(target);
+    else go('login', target);
+  };
+  const play = () => requireLogin('wingo');
 
-    // Instant live wallet deduction (optimistic)
-    setCurrentUser((prev) => ({
-      ...prev,
-      balance: Number((prev.balance - amount).toFixed(2)),
-    }));
-    triggerBalanceDelta(amount, 'minus');
-
-    socketRef.current.emit('PLACE_BET', {
-      userId: currentUser.id,
-      intervalSeconds: activeInterval,
-      roundId: currentRound?.id,
-      choice,
-      amount,
-    });
+  const placeBet = (pick: BetPick, amount: number) => {
+    const socket = socketRef.current;
+    const round = rounds[activeInterval];
+    if (!socket || !session || !currentUser) return;
+    if (amount > currentUser.balance) return notify('error', 'Not enough balance. Deposit to keep playing.');
+    if ((timers[activeInterval] ?? 0) <= 5) return notify('error', 'Betting is closed for this period');
+    soundEffects.chip();
+    socket.emit('PLACE_BET', { userId: session.userId, intervalSeconds: activeInterval, roundId: round?.id, choice: pick, amount });
   };
 
-  const handleForceOutcome = (choice: Choice | null) => {
-    if (!socketRef.current) return;
-    socketRef.current.emit('ADMIN_FORCE_OUTCOME', {
-      intervalSeconds: activeInterval,
-      forcedChoice: choice,
-    });
-    notify(
-      'info',
-      choice ? `Admin override locked: Outcome forced to ${choice}` : 'Manual override cleared'
-    );
+  const deposit = (amount: number) => {
+    if (!socketRef.current || !session) return;
+    socketRef.current.emit('TOP_UP_BALANCE', { userId: session.userId, amount });
+    soundEffects.win();
+    notify('success', `${money(amount)} added to your wallet`);
   };
 
-  const handleUpdateSettings = (newSettings: Partial<GameSettings>) => {
-    if (!socketRef.current) return;
-    socketRef.current.emit('ADMIN_UPDATE_SETTINGS', {
-      ...newSettings,
-      activeInterval,
-    });
+  const refresh = () => bindAccount(socketRef.current, sessionRef.current);
+
+  const onAuthed = (s: Session, isNew: boolean) => {
+    setSession(s);
+    bindAccount(socketRef.current, s);
+    notify('success', isNew ? `Welcome to Apex, ${s.username}!` : `Welcome back, ${s.username}`);
+    go(next && next !== 'login' && next !== 'register' ? next : 'home');
   };
 
-  const handleTogglePause = () => {
-    if (!socketRef.current) return;
-    socketRef.current.emit('ADMIN_TOGGLE_PAUSE', {
-      intervalSeconds: activeInterval,
-    });
+  const doLogout = () => {
+    logout();
+    setSession(null);
+    notify('info', 'You have been logged out');
+    go('home');
   };
 
-  const handleForceSettleNow = () => {
-    if (!socketRef.current) return;
-    socketRef.current.emit('ADMIN_FORCE_SETTLE_NOW', {
-      intervalSeconds: activeInterval,
-    });
-    notify('info', `Triggered instant settlement for ${activeInterval}s round`);
-  };
+  const account = session ? getAccount(session.userId) : null;
+  const navTab: NavTab | null = route === 'home' || route === 'activity' || route === 'promotion' || route === 'account' ? (route as NavTab) : null;
+  const recent30 = (history[30] || []).map((r) => r.winning_digit ?? 0);
 
-  const handleSelectUser = (userId: string) => {
-    if (!socketRef.current) return;
-    socketRef.current.emit('SWITCH_USER', { userId });
-  };
-
-  const handleDeposit = (amount: number) => {
-    if (!socketRef.current) return;
-    socketRef.current.emit('TOP_UP_BALANCE', {
-      userId: currentUser.id,
-      amount,
-    });
-    notify('success', `Added $${amount.toLocaleString()} to ledger balance`);
-  };
-
-  const activeRound = rounds[activeInterval];
-  const activeRemaining = intervalTimers[activeInterval] ?? activeInterval;
-  const isLocked = activeRemaining <= 5;
-
-  // Active bets for the current round
-  const userBetsThisRound = {
-    big: activeRound
-      ? userBets
-          .filter((b) => b.round_id === activeRound.id && b.choice === 'BIG' && b.status === 'pending')
-          .reduce((sum, b) => sum + b.amount, 0)
-      : 0,
-    small: activeRound
-      ? userBets
-          .filter((b) => b.round_id === activeRound.id && b.choice === 'SMALL' && b.status === 'pending')
-          .reduce((sum, b) => sum + b.amount, 0)
-      : 0,
-  };
-
-  const pendingBetCount = activeRound
-    ? userBets.filter((b) => b.round_id === activeRound.id && b.status === 'pending').length
-    : 0;
-
-  const handleTabChange = (tab: MobileTab) => {
-    soundEffects.click();
-    setMobileTab(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  // On phones only the active tab's sections render; from `lg` everything is visible.
-  const show = (tab: MobileTab) => (mobileTab === tab ? 'block' : 'hidden lg:block');
-  const isPlayer = viewMode === 'player';
-  const isLobby = isPlayer && route === 'lobby';
-  const isGame = isPlayer && route === 'game';
-
-  const goToGame = (interval?: IntervalSeconds) => {
-    soundEffects.click();
-    if (interval) setActiveInterval(interval);
-    setMobileTab('arena');
-    navigate('game');
-  };
-
-  const goToLobby = () => {
-    setViewMode('player');
-    navigate('lobby');
-  };
-
-  return (
-    <div className="flex min-h-screen flex-col text-fg">
-      <Header
-        currentUser={currentUser}
-        usersList={usersList}
-        activeInterval={activeInterval}
-        intervals={INTERVALS}
-        onSelectInterval={(sec) => {
-          soundEffects.click();
-          setActiveInterval(sec);
-        }}
-        onSelectUser={handleSelectUser}
-        onOpenDeposit={() => setIsDepositOpen(true)}
-        viewMode={viewMode}
-        onToggleViewMode={setViewMode}
-        isConnected={isConnected}
-        intervalTimers={intervalTimers}
-        balanceDelta={balanceDelta}
-        variant={isLobby ? 'lobby' : 'game'}
-        onHome={goToLobby}
-      />
-
-      {/* Toast: above the bet bar on phones, bottom-right on desktop */}
-      <AnimatePresence>
-        {notification && (
-          <motion.div
-            key={notification.message}
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
-            transition={{ duration: 0.2 }}
-            role="status"
-            className={`fixed inset-x-4 z-50 flex justify-center lg:inset-x-auto lg:bottom-6 lg:right-6 ${
-              isGame && mobileTab === 'arena'
-                ? 'bottom-[calc(10.5rem+env(safe-area-inset-bottom))]'
-                : 'bottom-[calc(5rem+env(safe-area-inset-bottom))]'
-            }`}
-          >
-            <div
-              className={`board flex max-w-sm items-center gap-2.5 rounded-2xl px-4 py-3 text-sm font-semibold ${
-                notification.type === 'success'
-                  ? 'text-gold-200'
-                  : notification.type === 'error'
-                  ? 'text-loss-300'
-                  : 'text-fg'
-              }`}
-            >
-              {notification.type === 'success' ? (
-                <CheckCircle2 className="h-5 w-5 shrink-0 text-gold-400" />
-              ) : notification.type === 'error' ? (
-                <AlertCircle className="h-5 w-5 shrink-0 text-loss-400" />
-              ) : (
-                <Info className="h-5 w-5 shrink-0 text-fg-muted" />
-              )}
-              <span>{notification.message}</span>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <main
-        className={`mx-auto w-full max-w-6xl flex-1 px-4 pt-4 lg:px-6 lg:pb-10 lg:pt-6 ${
-          !isPlayer
-            ? 'pb-8'
-            : isLobby
-            ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]'
-            : mobileTab === 'arena'
-            ? 'pb-[calc(10.5rem+env(safe-area-inset-bottom))]'
-            : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]'
-        }`}
-      >
-        {!isPlayer ? (
+  /* ---------------- admin console (wide layout) */
+  if (route === 'admin') {
+    return (
+      <div className="min-h-screen bg-slate-950 p-4 text-slate-100">
+        <div className="mx-auto mb-4 flex max-w-6xl items-center justify-between">
+          <button onClick={() => go('home')} className="rounded-xl bg-slate-800 px-4 py-2 text-sm font-semibold">
+            ← Back to Apex
+          </button>
+          <div className="flex gap-1">
+            {INTERVALS.map((s) => (
+              <button
+                key={s}
+                onClick={() => setActiveInterval(s)}
+                className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${s === activeInterval ? 'bg-amber-500 text-slate-950' : 'bg-slate-800'}`}
+              >
+                {s}s
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="mx-auto max-w-6xl">
           <AdminDashboard
             activeInterval={activeInterval}
-            currentRound={activeRound}
+            currentRound={rounds[activeInterval]}
             settings={settings}
             stats={stats}
             liveFeed={liveFeed[activeInterval]}
-            roundsAudit={allRoundsAudit}
-            onForceOutcome={handleForceOutcome}
-            onUpdateSettings={handleUpdateSettings}
-            onTogglePause={handleTogglePause}
-            onForceSettleNow={handleForceSettleNow}
+            roundsAudit={audit}
+            onForceOutcome={(c: Choice | null) => socketRef.current?.emit('ADMIN_FORCE_OUTCOME', { intervalSeconds: activeInterval, forcedChoice: c })}
+            onUpdateSettings={(s) => socketRef.current?.emit('ADMIN_UPDATE_SETTINGS', { ...s, activeInterval })}
+            onTogglePause={() => socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval })}
+            onForceSettleNow={() => socketRef.current?.emit('ADMIN_FORCE_SETTLE_NOW', { intervalSeconds: activeInterval })}
           />
-        ) : isLobby ? (
-          <Lobby
-            currentUser={currentUser}
-            stats={stats}
-            intervals={INTERVALS}
-            intervalTimers={intervalTimers}
-            recentRounds={recentHistory[30] || []}
-            liveBets={livePeerBets}
-            onPlay={goToGame}
-            onOpenCashier={() => setIsDepositOpen(true)}
-            notify={notify}
-          />
-        ) : (
-          <div className="lg:grid lg:grid-cols-12 lg:items-start lg:gap-6">
-            <div className="space-y-4 lg:col-span-7 lg:space-y-6">
-              <div className={`${show('arena')} space-y-4 lg:space-y-6`}>
-                <RoundHero
-                  round={activeRound}
-                  intervalSeconds={activeInterval}
-                  remainingSeconds={activeRemaining}
-                  recentRounds={recentHistory[activeInterval] || []}
-                  lastSettledResult={lastSettledResults[activeInterval]}
-                />
-                <BettingPanel
-                  round={activeRound}
-                  userBalance={currentUser.balance}
-                  userBetsThisRound={userBetsThisRound}
-                  onPlaceBet={handlePlaceBet}
-                  isLocked={isLocked}
-                  remainingSeconds={activeRemaining}
-                  houseCutPercent={settings.houseCutPercent}
-                />
-                <LivePeerBets bets={livePeerBets} activeInterval={activeInterval} limit={8} />
-              </div>
-              <div className={show('ledger')}>
-                <UserBetsLedger bets={userBets} currentRound={activeRound} />
-              </div>
-            </div>
-
-            <div className="space-y-4 lg:col-span-5 lg:space-y-6">
-              <div className={`${show('trends')} space-y-4 lg:space-y-6`}>
-                <HistoryRibbon
-                  rounds={recentHistory[activeInterval] || []}
-                  onSelectRound={(r) => setInspectingRound(r)}
-                />
-                <RoadmapTrends rounds={recentHistory[activeInterval] || []} intervalSeconds={activeInterval} />
-              </div>
-            </div>
-          </div>
-        )}
-      </main>
-
-      <footer className="rail hidden border-t border-gold-500/30 py-5 text-xs text-fg-dim lg:block">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6">
-          <span className="font-display tracking-[0.12em]">APEX PREDICT · 2026</span>
-          <span className="flex items-center gap-4">
-            <span>No bets in the last 5s</span>
-            <span>House edge {settings.houseCutPercent}%</span>
-            <span>18+ · Play responsibly</span>
-          </span>
         </div>
-      </footer>
+      </div>
+    );
+  }
 
-      {isGame && <MobileTabBar active={mobileTab} onChange={handleTabChange} pendingBets={pendingBetCount} />}
+  /* ---------------- phone-width app */
+  return (
+    <MotionConfig reducedMotion="user">
+    <div className="relative mx-auto min-h-screen max-w-[480px] bg-page/80 shadow-[0_0_80px_-20px_rgb(127_51_240/0.6)]">
+      {!connected && (
+        <div className="fixed inset-x-0 top-0 z-[70] mx-auto max-w-[480px] bg-black py-1 text-center text-xs font-semibold text-white">
+          Connecting to the tables…
+        </div>
+      )}
 
-      <DepositModal
-        isOpen={isDepositOpen}
-        onClose={() => setIsDepositOpen(false)}
-        onDeposit={handleDeposit}
-        currentBalance={currentUser.balance}
+      {route === 'home' && (
+        <div className="pb-24">
+          <HomePage
+            nextDrawSeconds={timers[30] ?? 30}
+            recentDigits={recent30}
+            notice={NOTICE}
+            onPlay={play}
+            onSoon={setSoonItem}
+            onNoticeDetail={() => setNoticeOpen(true)}
+            onSupport={() => setSupportOpen(true)}
+            onInstallHelp={() => setInstallHelpOpen(true)}
+          />
+        </div>
+      )}
+
+      {(route === 'login' || route === 'register') && (
+        <AuthPage
+          mode={route}
+          onSwitchMode={(m) => go(m, next)}
+          onBack={() => (window.history.length > 1 ? window.history.back() : go('home'))}
+          onAuthed={onAuthed}
+          onForgot={() => setForgotOpen(true)}
+        />
+      )}
+
+      {route === 'wingo' && session && (
+        <WinGoPage
+          balance={currentUser?.balance ?? 0}
+          intervals={INTERVALS}
+          activeInterval={activeInterval}
+          intervalTimers={timers}
+          round={rounds[activeInterval]}
+          history={history[activeInterval] || []}
+          myBets={userBets}
+          notice={NOTICE}
+          onSelectInterval={(s) => {
+            soundEffects.click();
+            setActiveInterval(s);
+          }}
+          onPlaceBet={placeBet}
+          onBack={() => go('home')}
+          onDeposit={() => setDepositOpen(true)}
+          onWithdraw={() => setWithdrawOpen(true)}
+          onRefresh={refresh}
+          onSupport={() => setSupportOpen(true)}
+          onNoticeDetail={() => setNoticeOpen(true)}
+        />
+      )}
+
+      {route === 'account' && session && account && (
+        <AccountPage
+          account={account}
+          balance={currentUser?.balance ?? 0}
+          bets={userBets}
+          onDeposit={() => setDepositOpen(true)}
+          onWithdraw={() => setWithdrawOpen(true)}
+          onRefresh={refresh}
+          onPlay={play}
+          onBetHistory={play}
+          onSupport={() => setSupportOpen(true)}
+          onLogout={doLogout}
+          onCopied={() => notify('success', 'UID copied')}
+        />
+      )}
+
+      {(route === 'activity' || route === 'promotion') && <PromoPage kind={route} onPlay={play} />}
+
+      {navTab && (
+        <BottomNav
+          active={navTab}
+          onPlay={play}
+          onNavigate={(t) => (t === 'account' ? requireLogin('account') : go(t))}
+        />
+      )}
+
+      {/* Sheets */}
+      <DepositSheet open={depositOpen} onClose={() => setDepositOpen(false)} onDeposit={deposit} balance={currentUser?.balance ?? 0} />
+      <InfoSheet open={withdrawOpen} onClose={() => setWithdrawOpen(false)} title="Withdraw" icon={<ArrowUpFromLine className="h-8 w-8" />}>
+        Apex runs on test credits, so there is nothing to cash out. Your balance stays in your wallet for play.
+      </InfoSheet>
+      <InfoSheet open={supportOpen} onClose={() => setSupportOpen(false)} title="Customer service" icon={<Headset className="h-8 w-8" />}>
+        Live chat with our support team is coming soon.
+      </InfoSheet>
+      <InfoSheet open={noticeOpen} onClose={() => setNoticeOpen(false)} title="Announcement" icon={<Megaphone className="h-8 w-8" />}>
+        <p className="text-left">{NOTICE.split(' · ').map((line) => (
+          <span key={line} className="mb-1 block">• {line}</span>
+        ))}</p>
+      </InfoSheet>
+      <InfoSheet open={installHelpOpen} onClose={() => setInstallHelpOpen(false)} title="Add Apex to your home screen" icon={<Download className="h-8 w-8" />}>
+        Open your browser menu and choose <b>Add to Home screen</b> (or <b>Install app</b>). Apex then opens full screen like an app.
+      </InfoSheet>
+      <InfoSheet open={forgotOpen} onClose={() => setForgotOpen(false)} title="Forgot password" icon={<KeyRound className="h-8 w-8" />}>
+        Accounts are stored on this device, so a password can't be reset by email yet. If you can't remember it, register a new account.
+      </InfoSheet>
+      <SoonSheet
+        item={soonItem}
+        onClose={() => setSoonItem(null)}
+        onPlay={() => {
+          setSoonItem(null);
+          play();
+        }}
+        onNotified={(name) => notify('success', `We'll remind you when ${name} opens`)}
       />
 
-      <RoundDetailModal round={inspectingRound} onClose={() => setInspectingRound(null)} />
-
-      <ResultPopup data={roundResultPopupData} onClose={() => setRoundResultPopupData(null)} durationMs={2000} />
+      <ResultDialog data={result} onClose={() => setResult(null)} />
+      <Toast note={note} />
     </div>
+    </MotionConfig>
   );
 }
