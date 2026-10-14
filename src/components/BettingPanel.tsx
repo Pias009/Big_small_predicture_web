@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { Coins, Zap, Check, Sparkles, TrendingUp } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { Check, Minus, Plus } from 'lucide-react';
 import type { Choice, Round } from '../types/game';
 import { soundEffects } from '../utils/audio';
+import { chipLabel, chipStyleFor, MiniChip } from './Casino';
 
 interface BettingPanelProps {
   round?: Round;
@@ -9,7 +11,94 @@ interface BettingPanelProps {
   userBetsThisRound: { big: number; small: number };
   onPlaceBet: (choice: Choice, amount: number) => void;
   isLocked: boolean;
+  remainingSeconds: number;
+  houseCutPercent: number;
 }
+
+const CHIPS = [10, 50, 100, 500, 1000, 5000];
+const money = (n: number, frac = 0) =>
+  n.toLocaleString(undefined, { minimumFractionDigits: frac, maximumFractionDigits: frac });
+
+interface ChoiceTileProps {
+  choice: Choice;
+  selected: boolean;
+  multiplier: number;
+  pool: number;
+  myStake: number;
+  disabled: boolean;
+  onSelect: () => void;
+}
+
+/** A betting box printed on the felt; the selected box turns to velvet. */
+const ChoiceTile: React.FC<ChoiceTileProps> = ({ choice, selected, multiplier, pool, myStake, disabled, onSelect }) => {
+  const isBig = choice === 'BIG';
+
+  const skin = selected
+    ? isBig
+      ? 'border-gold-300 bg-[radial-gradient(120%_90%_at_30%_10%,#e2323d,#a3121c_55%,#5c0710)] shadow-[0_0_0_1px_rgb(0_0_0/0.4),0_14px_34px_-12px_rgb(209_31_42/0.75),0_0_24px_-6px_rgb(233_194_91/0.55)]'
+      : 'border-gold-300 bg-[radial-gradient(120%_90%_at_30%_10%,#3a3a3a,#141414_55%,#000)] shadow-[0_0_0_1px_rgb(0_0_0/0.4),0_14px_34px_-12px_rgb(0_0_0/0.9),0_0_24px_-6px_rgb(233_194_91/0.55)]'
+    : 'border-gold-500/45 bg-black/20 hover:border-gold-400/80';
+
+  return (
+    <button
+      onClick={onSelect}
+      disabled={disabled}
+      aria-pressed={selected}
+      className={`group relative flex min-h-[136px] flex-col justify-between overflow-hidden rounded-2xl border-[1.5px] p-3.5 text-left transition-[transform,box-shadow,border-color] duration-200 active:scale-[0.97] disabled:cursor-not-allowed ${skin}`}
+    >
+      {/* Inner printed line, like a table marking */}
+      <span
+        aria-hidden
+        className={`pointer-events-none absolute inset-[5px] rounded-[12px] border ${
+          selected ? 'border-gold-300/40' : 'border-gold-500/20'
+        }`}
+      />
+
+      <div className="relative flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <span
+            className={`block font-display text-[22px] font-bold leading-none tracking-[0.03em] min-[380px]:text-[24px] min-[400px]:text-[26px] ${
+              !selected && isBig ? 'text-big-400' : 'text-fg'
+            }`}
+          >
+            {isBig ? 'BIG' : 'SMALL'}
+          </span>
+          <span className={`mt-1.5 block whitespace-nowrap text-xs font-medium ${selected ? 'text-fg/80' : 'text-fg-muted'}`}>
+            Numbers {isBig ? '5 – 9' : '0 – 4'}
+          </span>
+        </div>
+        <span
+          className={`grid h-6 w-6 shrink-0 place-items-center rounded-full transition-colors ${
+            selected ? 'btn-gold' : 'ring-1 ring-inset ring-gold-500/40'
+          }`}
+        >
+          {selected && <Check className="h-3.5 w-3.5 stroke-[3.5]" />}
+        </span>
+      </div>
+
+      <div className="relative mt-3 flex items-end justify-between gap-2">
+        <div className="min-w-0 leading-tight">
+          {myStake > 0 ? (
+            <span className="flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-gold-300">
+              <MiniChip value={isBig ? 50 : 100} className="h-3.5 w-3.5" />${money(myStake)} placed
+            </span>
+          ) : (
+            <span className={`block text-[11px] font-semibold uppercase tracking-wider ${selected ? 'text-fg/70' : 'text-fg-dim'}`}>
+              Pool
+            </span>
+          )}
+          <span className="block truncate text-base font-bold tabular text-fg">${money(pool)}</span>
+        </div>
+        <span className="shrink-0 text-right leading-tight">
+          <span className={`block text-[10px] font-semibold uppercase tracking-wider ${selected ? 'text-fg/70' : 'text-fg-dim'}`}>
+            Pays
+          </span>
+          <span className="font-display text-[17px] font-bold tabular text-gold-300">×{multiplier.toFixed(2)}</span>
+        </span>
+      </div>
+    </button>
+  );
+};
 
 export const BettingPanel: React.FC<BettingPanelProps> = ({
   round,
@@ -17,302 +106,253 @@ export const BettingPanel: React.FC<BettingPanelProps> = ({
   userBetsThisRound,
   onPlaceBet,
   isLocked,
+  remainingSeconds,
+  houseCutPercent,
 }) => {
   const [selectedChoice, setSelectedChoice] = useState<Choice>('BIG');
   const [stakeAmount, setStakeAmount] = useState<number>(50);
   const [customInput, setCustomInput] = useState<string>('50');
-
-  const chips: { value: number | 'All In'; label: string; color: string; border: string; text: string }[] = [
-    { value: 10, label: '10', color: 'from-amber-700/30 to-amber-900/60', border: 'border-amber-600/60', text: 'text-amber-300' },
-    { value: 50, label: '50', color: 'from-blue-700/30 to-blue-900/60', border: 'border-blue-500/60', text: 'text-blue-300' },
-    { value: 100, label: '100', color: 'from-rose-700/30 to-rose-900/60', border: 'border-rose-500/60', text: 'text-rose-300' },
-    { value: 500, label: '500', color: 'from-purple-700/30 to-purple-900/60', border: 'border-purple-500/60', text: 'text-purple-300' },
-    { value: 1000, label: '1k', color: 'from-amber-500/30 to-yellow-600/50', border: 'border-yellow-400/70', text: 'text-yellow-200' },
-    { value: 'All In', label: 'MAX', color: 'from-emerald-600/30 to-teal-900/60', border: 'border-emerald-400/80', text: 'text-emerald-300' },
-  ];
 
   const multBig = round?.multiplier_big ?? 1.95;
   const multSmall = round?.multiplier_small ?? 1.95;
   const totalBig = round?.total_big_pool ?? 0;
   const totalSmall = round?.total_small_pool ?? 0;
   const totalPool = totalBig + totalSmall;
+  const bigPercent = totalPool > 0 ? Math.round((totalBig / totalPool) * 100) : 50;
+  const smallPercent = 100 - bigPercent;
 
-  const handleChipClick = (chipVal: number | 'All In') => {
+  const setStake = (n: number) => {
+    setStakeAmount(n);
+    setCustomInput(String(n));
+  };
+
+  const handleChipClick = (v: number) => {
     soundEffects.chip();
-    if (chipVal === 'All In') {
-      const allInVal = Math.floor(userBalance);
-      setStakeAmount(allInVal);
-      setCustomInput(String(allInVal));
-    } else {
-      setStakeAmount(chipVal);
-      setCustomInput(String(chipVal));
-    }
+    setStake(v);
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value.replace(/[^0-9]/g, '');
     setCustomInput(val);
-    const num = Number(val);
-    if (!isNaN(num)) {
-      setStakeAmount(num);
-    }
+    setStakeAmount(Number(val) || 0);
   };
 
-  const handleQuickAdjust = (type: 'half' | 'double' | 'max') => {
+  const handleQuickAdjust = (type: 'half' | 'double' | 'max' | 'dec' | 'inc') => {
     soundEffects.click();
+    const max = Math.floor(userBalance);
     let next = stakeAmount;
     if (type === 'half') next = Math.max(1, Math.floor(stakeAmount / 2));
-    if (type === 'double') next = Math.min(Math.floor(userBalance), stakeAmount * 2);
-    if (type === 'max') next = Math.floor(userBalance);
-    setStakeAmount(next);
-    setCustomInput(String(next));
+    if (type === 'double') next = Math.min(max, stakeAmount * 2);
+    if (type === 'max') next = max;
+    if (type === 'dec') next = Math.max(1, stakeAmount - 10);
+    if (type === 'inc') next = Math.min(max, stakeAmount + 10);
+    setStake(next);
   };
 
+  const selectChoice = (c: Choice) => {
+    soundEffects.click();
+    setSelectedChoice(c);
+  };
+
+  const insufficient = stakeAmount > userBalance;
+  const canBet = !isLocked && stakeAmount > 0 && !insufficient;
+
   const handleConfirmBet = () => {
-    if (isLocked || stakeAmount <= 0 || stakeAmount > userBalance) {
+    if (!canBet) {
       soundEffects.lockWarning();
       return;
     }
-    soundEffects.click();
+    soundEffects.chip();
     onPlaceBet(selectedChoice, stakeAmount);
   };
 
   const currentMultiplier = selectedChoice === 'BIG' ? multBig : multSmall;
-  const potentialPayout = (stakeAmount * currentMultiplier).toFixed(2);
-  const potentialProfit = (stakeAmount * currentMultiplier - stakeAmount).toFixed(2);
+  const potentialPayout = stakeAmount * currentMultiplier;
 
-  // Pool distribution percentages
-  const bigPercent = totalPool > 0 ? Math.round((totalBig / totalPool) * 100) : 50;
-  const smallPercent = 100 - bigPercent;
+  const ctaLabel = isLocked
+    ? 'No more bets'
+    : stakeAmount <= 0
+    ? 'Choose a chip'
+    : insufficient
+    ? 'Not enough chips'
+    : `Place bet · $${money(stakeAmount)} on ${selectedChoice === 'BIG' ? 'Big' : 'Small'}`;
 
   return (
-    <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-4 sm:gap-5 shadow-xl">
-      {/* Choice Selection: BIG (5-9) vs SMALL (0-4) */}
-      <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5">
-        {/* BIG BUTTON */}
-        <button
-          onClick={() => {
-            soundEffects.click();
-            setSelectedChoice('BIG');
-          }}
-          disabled={isLocked}
-          className={`relative flex flex-col items-center justify-between p-3.5 sm:p-4 rounded-2xl text-left border transition-all duration-200 cursor-pointer min-h-[92px] sm:min-h-[105px] disabled:opacity-60 disabled:cursor-not-allowed ${
-            selectedChoice === 'BIG'
-              ? 'bg-gradient-to-b from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 border-emerald-400 text-white shadow-xl shadow-emerald-950/80 ring-2 ring-emerald-400/60'
-              : 'bg-slate-900/90 border-slate-800 hover:border-emerald-600/60 text-slate-300 hover:bg-slate-800/80'
-          }`}
-        >
-          <div className="w-full flex items-center justify-between">
-            <div>
-              <span className="font-extrabold text-base sm:text-lg tracking-tight block leading-tight">BIG</span>
-              <span className="text-[10px] sm:text-[11px] font-mono tracking-wider opacity-85 text-emerald-200 block">
-                5 · 6 · 7 · 8 · 9
-              </span>
-            </div>
-            <span
-              className={`font-mono text-xs sm:text-sm px-2 py-0.5 rounded-lg font-black shadow-inner ${
-                selectedChoice === 'BIG'
-                  ? 'bg-emerald-950/90 text-emerald-200 border border-emerald-400/50'
-                  : 'bg-emerald-950/40 text-emerald-400 border border-emerald-800/40'
-              }`}
-            >
-              {multBig.toFixed(2)}x
-            </span>
-          </div>
-
-          <div className="w-full mt-2.5 flex items-end justify-between text-[11px] sm:text-xs">
-            <div>
-              <span className="text-[10px] opacity-75 block">Stake Pool</span>
-              <span className="font-mono font-bold">${totalBig.toLocaleString()}</span>
-            </div>
-            {userBetsThisRound.big > 0 && (
-              <span className="font-mono text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded bg-black/40 text-emerald-300 border border-emerald-500/30">
-                You: ${userBetsThisRound.big}
-              </span>
-            )}
-          </div>
-        </button>
-
-        {/* SMALL BUTTON */}
-        <button
-          onClick={() => {
-            soundEffects.click();
-            setSelectedChoice('SMALL');
-          }}
-          disabled={isLocked}
-          className={`relative flex flex-col items-center justify-between p-3.5 sm:p-4 rounded-2xl text-left border transition-all duration-200 cursor-pointer min-h-[92px] sm:min-h-[105px] disabled:opacity-60 disabled:cursor-not-allowed ${
-            selectedChoice === 'SMALL'
-              ? 'bg-gradient-to-b from-indigo-600 to-indigo-700 hover:from-indigo-500 hover:to-indigo-600 border-indigo-400 text-white shadow-xl shadow-indigo-950/80 ring-2 ring-indigo-400/60'
-              : 'bg-slate-900/90 border-slate-800 hover:border-indigo-600/60 text-slate-300 hover:bg-slate-800/80'
-          }`}
-        >
-          <div className="w-full flex items-center justify-between">
-            <div>
-              <span className="font-extrabold text-base sm:text-lg tracking-tight block leading-tight">SMALL</span>
-              <span className="text-[10px] sm:text-[11px] font-mono tracking-wider opacity-85 text-indigo-200 block">
-                0 · 1 · 2 · 3 · 4
-              </span>
-            </div>
-            <span
-              className={`font-mono text-xs sm:text-sm px-2 py-0.5 rounded-lg font-black shadow-inner ${
-                selectedChoice === 'SMALL'
-                  ? 'bg-indigo-950/90 text-indigo-200 border border-indigo-400/50'
-                  : 'bg-indigo-950/40 text-indigo-400 border border-indigo-800/40'
-              }`}
-            >
-              {multSmall.toFixed(2)}x
-            </span>
-          </div>
-
-          <div className="w-full mt-2.5 flex items-end justify-between text-[11px] sm:text-xs">
-            <div>
-              <span className="text-[10px] opacity-75 block">Stake Pool</span>
-              <span className="font-mono font-bold">${totalSmall.toLocaleString()}</span>
-            </div>
-            {userBetsThisRound.small > 0 && (
-              <span className="font-mono text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded bg-black/40 text-indigo-300 border border-indigo-500/30">
-                You: ${userBetsThisRound.small}
-              </span>
-            )}
-          </div>
-        </button>
-      </div>
-
-      {/* Live Pool Proportion Gauge */}
-      <div className="space-y-1.5">
-        <div className="flex justify-between text-[10px] sm:text-[11px] font-mono text-slate-400">
-          <span className="text-emerald-400 font-semibold">BIG {bigPercent}%</span>
-          <span className="text-slate-500">Live Pool: ${totalPool.toLocaleString()}</span>
-          <span className="text-indigo-400 font-semibold">SMALL {smallPercent}%</span>
-        </div>
-        <div className="h-2 w-full bg-slate-950 rounded-full overflow-hidden flex ring-1 ring-slate-800">
-          <div
-            className="h-full bg-emerald-500 transition-all duration-500"
-            style={{ width: `${bigPercent}%` }}
+    <section aria-label="Betting table" className="surface relative rounded-3xl p-4 sm:p-5">
+      {/* Betting boxes + pool split, covered in the last 5s */}
+      <div className="relative">
+        <div className="grid grid-cols-2 gap-3">
+          <ChoiceTile
+            choice="SMALL"
+            selected={selectedChoice === 'SMALL'}
+            multiplier={multSmall}
+            pool={totalSmall}
+            myStake={userBetsThisRound.small}
+            disabled={isLocked}
+            onSelect={() => selectChoice('SMALL')}
           />
-          <div
-            className="h-full bg-indigo-500 transition-all duration-500"
-            style={{ width: `${smallPercent}%` }}
+          <ChoiceTile
+            choice="BIG"
+            selected={selectedChoice === 'BIG'}
+            multiplier={multBig}
+            pool={totalBig}
+            myStake={userBetsThisRound.big}
+            disabled={isLocked}
+            onSelect={() => selectChoice('BIG')}
           />
         </div>
+
+        {/* Pool split: Small (black) left, Big (red) right, matching the boxes */}
+        <div className="mt-4">
+          <div className="mb-1.5 flex items-center justify-between text-xs font-bold tabular">
+            <span className="text-fg">{smallPercent}%</span>
+            <span className="font-medium text-fg-muted">
+              Table pool <span className="font-bold text-gold-300">${money(totalPool)}</span>
+            </span>
+            <span className="text-big-300">{bigPercent}%</span>
+          </div>
+          <div className="flex h-2.5 overflow-hidden rounded-full bg-black/40 p-[2px] ring-1 ring-gold-500/35">
+            <div
+              className="h-full rounded-l-full bg-gradient-to-r from-onyx-900 to-onyx-500 transition-[width] duration-500"
+              style={{ width: `${smallPercent}%` }}
+            />
+            <div className="h-full w-[2px] shrink-0 bg-gold-400" />
+            <div className="h-full flex-1 rounded-r-full bg-gradient-to-r from-big-600 to-big-500" />
+          </div>
+          <p className="mt-2 text-balance text-center text-xs text-fg-dim">
+            Live odds · {houseCutPercent}% house edge · No bets in the last 5s
+          </p>
+        </div>
+
+        <AnimatePresence>
+          {isLocked && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="absolute -inset-1 z-10 flex flex-col items-center justify-center rounded-2xl bg-black/75 backdrop-blur-[3px]"
+              role="status"
+            >
+              <span className="font-display text-sm font-semibold uppercase tracking-[0.2em] text-loss-300">
+                No more bets
+              </span>
+              <AnimatePresence mode="popLayout" initial={false}>
+                <motion.span
+                  key={remainingSeconds}
+                  initial={{ scale: 1.4, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.7, opacity: 0 }}
+                  transition={{ duration: 0.25 }}
+                  className="gold-text my-1 font-display text-6xl font-normal tabular leading-none"
+                >
+                  {Math.max(0, remainingSeconds)}
+                </motion.span>
+              </AnimatePresence>
+              <span className="text-sm text-fg-muted">The dealer is drawing…</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Tactical Casino Token Chips */}
-      <div>
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-[11px] sm:text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-            <Coins className="w-3.5 h-3.5 text-amber-400" />
-            Casino Token Chips
-          </span>
-          <span className="text-[10px] sm:text-xs text-slate-500 font-mono">
-            Balance: ${Math.floor(userBalance).toLocaleString()}
+      {/* Chips */}
+      <div className="mt-5 border-t border-gold-500/20 pt-4">
+        <div className="mb-2 flex items-center justify-between">
+          <span className="font-display text-sm font-semibold uppercase tracking-[0.14em] text-gold-300">Your chips</span>
+          <span className="text-xs text-fg-muted">
+            Balance <span className="font-bold tabular text-fg">${money(userBalance, 2)}</span>
           </span>
         </div>
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-          {chips.map((chip) => {
-            const isChipSelected =
-              chip.value === 'All In'
-                ? stakeAmount === Math.floor(userBalance) && userBalance > 0
-                : stakeAmount === chip.value;
 
+        <div className="grid grid-cols-6 gap-2 pb-1 pt-2 sm:flex sm:gap-3">
+          {CHIPS.map((v) => {
+            const active = stakeAmount === v;
             return (
-              <button
-                key={String(chip.value)}
-                onClick={() => handleChipClick(chip.value)}
+              <motion.button
+                key={v}
+                onClick={() => handleChipClick(v)}
                 disabled={isLocked}
-                className={`relative group flex flex-col items-center justify-center p-2 rounded-2xl border transition-all cursor-pointer min-h-[48px] bg-gradient-to-b ${chip.color} ${chip.border} ${
-                  isChipSelected
-                    ? 'ring-2 ring-amber-400 scale-[1.03] shadow-lg shadow-amber-950/60'
-                    : 'hover:scale-[1.02] opacity-90 hover:opacity-100'
+                aria-pressed={active}
+                aria-label={`$${v} chip`}
+                animate={{ y: active ? -6 : 0 }}
+                transition={{ type: 'spring', stiffness: 500, damping: 26 }}
+                style={chipStyleFor(v)}
+                className={`casino-chip relative grid aspect-square min-h-11 place-items-center text-[13px] font-extrabold tabular disabled:opacity-40 sm:h-14 sm:w-14 sm:text-sm ${
+                  active ? 'outline outline-2 outline-offset-2 outline-gold-300' : ''
                 }`}
               >
-                {/* Chip Inner Circle Embellishment */}
-                <div className="w-full flex items-center justify-center">
-                  <span className={`font-mono font-black text-xs sm:text-sm tracking-tight ${chip.text}`}>
-                    {chip.value === 'All In' ? 'MAX' : `$${chip.label}`}
-                  </span>
-                </div>
-              </button>
+                <span aria-hidden className="pointer-events-none absolute inset-[24%] rounded-full border border-dashed border-white/55" />
+                <span className="relative">{chipLabel(v)}</span>
+              </motion.button>
             );
           })}
         </div>
-      </div>
 
-      {/* Stake Amount Input & Quick Multipliers */}
-      <div className="bg-slate-950/70 border border-slate-800/80 rounded-xl p-2.5 sm:p-3 flex flex-col sm:flex-row items-center gap-2.5 sm:gap-3">
-        <div className="w-full sm:w-1/2 flex items-center gap-2">
-          <span className="text-xs text-slate-500 uppercase font-bold shrink-0">Wager</span>
-          <div className="relative w-full">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono text-slate-500 text-sm">$</span>
-            <input
-              type="text"
-              value={customInput}
-              onChange={handleInputChange}
+        <div className="mt-3 flex items-stretch gap-2">
+          <div className="flex h-12 min-w-0 flex-1 items-center rounded-xl border border-gold-500/35 bg-black/30 focus-within:border-gold-400">
+            <button
+              onClick={() => handleQuickAdjust('dec')}
               disabled={isLocked}
-              placeholder="0.00"
-              className="w-full bg-slate-900 border border-slate-700 text-slate-100 font-mono font-bold text-sm pl-7 pr-3 py-2.5 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-50 min-h-[44px]"
-            />
+              aria-label="Decrease by 10"
+              className="grid h-full w-11 shrink-0 place-items-center text-fg-muted hover:text-gold-300 disabled:opacity-40"
+            >
+              <Minus className="h-4 w-4" />
+            </button>
+            <label className="flex min-w-0 flex-1 items-center justify-center">
+              <span className="sr-only">Bet amount</span>
+              <span className="font-display text-lg font-semibold text-gold-500">$</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={customInput}
+                onChange={handleInputChange}
+                disabled={isLocked}
+                placeholder="0"
+                className="w-full min-w-0 bg-transparent text-center text-lg font-bold tabular text-fg placeholder:text-fg-dim focus:outline-none disabled:opacity-50"
+                style={{ maxWidth: `${Math.max(2, customInput.length + 1)}ch` }}
+              />
+            </label>
+            <button
+              onClick={() => handleQuickAdjust('inc')}
+              disabled={isLocked}
+              aria-label="Increase by 10"
+              className="grid h-full w-11 shrink-0 place-items-center text-fg-muted hover:text-gold-300 disabled:opacity-40"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
           </div>
-        </div>
-
-        {/* Quick multipliers 1/2, 2x, Max */}
-        <div className="w-full sm:w-1/2 flex items-center gap-2 justify-end">
-          <button
-            onClick={() => handleQuickAdjust('half')}
-            disabled={isLocked}
-            className="flex-1 sm:flex-none px-3 py-2 text-xs font-mono font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-lg transition-colors cursor-pointer min-h-[40px]"
-          >
-            ½
-          </button>
-          <button
-            onClick={() => handleQuickAdjust('double')}
-            disabled={isLocked}
-            className="flex-1 sm:flex-none px-3 py-2 text-xs font-mono font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-lg transition-colors cursor-pointer min-h-[40px]"
-          >
-            2×
-          </button>
-          <button
-            onClick={() => handleQuickAdjust('max')}
-            disabled={isLocked}
-            className="flex-1 sm:flex-none px-3 py-2 text-xs font-mono font-semibold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-lg transition-colors cursor-pointer min-h-[40px]"
-          >
-            MAX
-          </button>
+          {(['half', 'double', 'max'] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => handleQuickAdjust(t)}
+              disabled={isLocked}
+              className="h-12 w-12 shrink-0 rounded-xl border border-gold-500/35 bg-black/30 text-sm font-bold text-fg-muted transition-colors hover:border-gold-400 hover:text-gold-300 disabled:opacity-40"
+            >
+              {t === 'half' ? '½' : t === 'double' ? '2×' : 'Max'}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Potential Payout & Confirm Button */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 sm:gap-4 pt-1 border-t border-slate-800/80">
-        <div className="flex items-center justify-between sm:justify-start gap-4 px-1">
-          <div>
-            <span className="text-[10px] sm:text-[11px] text-slate-500 block uppercase font-medium">Est. Payout</span>
-            <span className="font-mono font-bold text-xs sm:text-sm text-emerald-400">
-              ${potentialPayout} <span className="text-[10px] text-slate-500 font-normal">({currentMultiplier.toFixed(2)}x)</span>
-            </span>
+      {/* Bet rail: docked above the tab bar on mobile, inline on desktop */}
+      <div className="rail fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 border-t border-gold-500/40 px-4 py-3 lg:static lg:z-auto lg:mt-5 lg:rounded-2xl lg:border lg:border-gold-500/30 lg:px-4">
+        <div className="mx-auto flex max-w-6xl items-center gap-3">
+          <div className="min-w-0 shrink-0 leading-tight">
+            <span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-fg-dim">If you win</span>
+            <span className="gold-text font-display text-xl font-bold tabular">${money(potentialPayout, 2)}</span>
+            <span className="block text-[11px] text-fg-dim tabular">pays ×{currentMultiplier.toFixed(2)}</span>
           </div>
-          <div className="text-right sm:text-left">
-            <span className="text-[10px] sm:text-[11px] text-slate-500 block uppercase font-medium">Net Profit</span>
-            <span className="font-mono font-bold text-xs sm:text-sm text-slate-300">+${potentialProfit}</span>
-          </div>
+          <button
+            onClick={handleConfirmBet}
+            disabled={!canBet}
+            className={`relative h-14 min-w-0 flex-1 overflow-hidden rounded-2xl px-4 font-display text-[15px] font-bold uppercase tracking-[0.08em] transition-[transform,opacity] duration-150 active:scale-[0.98] disabled:cursor-not-allowed ${
+              canBet ? 'btn-gold' : 'border border-gold-500/30 bg-black/40 text-fg-dim'
+            }`}
+          >
+            <span className="relative block truncate">{ctaLabel}</span>
+          </button>
         </div>
-
-        <button
-          onClick={handleConfirmBet}
-          disabled={isLocked || stakeAmount <= 0 || stakeAmount > userBalance}
-          className={`w-full sm:w-auto min-w-[200px] flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl font-bold text-sm transition-all duration-200 cursor-pointer shadow-lg min-h-[48px] disabled:opacity-50 disabled:cursor-not-allowed ${
-            selectedChoice === 'BIG'
-              ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/30'
-              : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30'
-          }`}
-        >
-          <Zap className="w-4 h-4 fill-current" />
-          {isLocked
-            ? 'Bets Locked (Closes at 5s)'
-            : stakeAmount > userBalance
-            ? 'Insufficient Balance'
-            : `Place Bet on ${selectedChoice}`}
-        </button>
       </div>
-    </div>
+    </section>
   );
 };

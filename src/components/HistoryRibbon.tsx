@@ -1,79 +1,74 @@
-import React from 'react';
-import { History, ChevronRight } from 'lucide-react';
+import React, { useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import type { Round } from '../types/game';
+import { NumberBall } from './NumberBall';
+import { SectionTitle } from './Casino';
 
 interface HistoryRibbonProps {
   rounds: Round[];
   onSelectRound?: (round: Round) => void;
 }
 
+/** Tappable table of recent draws: round · number · size · payout. */
 export const HistoryRibbon: React.FC<HistoryRibbonProps> = ({ rounds, onSelectRound }) => {
-  // Recent 20 rounds
-  const recent20 = rounds.slice(0, 20);
-
-  // Quick stats over the recent 20
-  const bigCount = recent20.filter((r) => r.winning_choice === 'BIG').length;
-  const smallCount = recent20.filter((r) => r.winning_choice === 'SMALL').length;
+  const [expanded, setExpanded] = useState(false);
+  const recent = rounds.slice(0, 20);
+  const visible = expanded ? recent : recent.slice(0, 8);
 
   return (
-    <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-3.5 sm:p-4 flex flex-col gap-2.5 sm:gap-3 shadow-lg">
-      {/* Ribbon Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          <History className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
-          <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-300">
-            Recent 20 Rounds
-          </span>
-        </div>
+    <section aria-label="Round history" className="surface rounded-3xl p-4 sm:p-5">
+      <SectionTitle aside={<span className="text-xs text-fg-dim">Last {recent.length} draws</span>}>
+        Draw history
+      </SectionTitle>
 
-        {/* Big / Small Distribution count */}
-        <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-mono">
-          <span className="text-emerald-400 font-semibold">
-            B: {bigCount} ({recent20.length ? Math.round((bigCount / recent20.length) * 100) : 0}%)
-          </span>
-          <span className="text-slate-600">/</span>
-          <span className="text-indigo-400 font-semibold">
-            S: {smallCount} ({recent20.length ? Math.round((smallCount / recent20.length) * 100) : 0}%)
-          </span>
-        </div>
-      </div>
-
-      {/* Horizontal Scroll Ribbon with smooth touch scrolling */}
-      <div className="flex items-center gap-2 overflow-x-auto py-1 scrollbar-thin touch-pan-x -mx-1 px-1">
-        {recent20.length === 0 ? (
-          <div className="text-xs text-slate-500 italic py-2">No settled rounds yet...</div>
-        ) : (
-          recent20.map((r, idx) => {
-            const isBig = r.winning_choice === 'BIG';
-            return (
-              <button
-                key={r.id || idx}
-                onClick={() => onSelectRound?.(r)}
-                title={`Round #${r.id.slice(0, 8)} | Result: ${r.winning_choice} (${r.winning_digit}) | Multiplier: ${r.winning_multiplier}x | House Profit: $${r.house_profit}`}
-                className={`group relative shrink-0 flex flex-col items-center justify-center w-10 h-12 sm:w-11 sm:h-13 rounded-xl border transition-all cursor-pointer min-h-[44px] ${
-                  isBig
-                    ? 'bg-emerald-950/40 border-emerald-800/80 hover:border-emerald-400 text-emerald-400 hover:bg-emerald-900/50'
-                    : 'bg-indigo-950/40 border-indigo-800/80 hover:border-indigo-400 text-indigo-400 hover:bg-indigo-900/50'
-                }`}
-              >
-                {/* Badge Indicator 'B' or 'S' */}
-                <span className="font-mono text-sm sm:text-base font-black tracking-tight leading-none">
-                  {isBig ? 'B' : 'S'}
-                </span>
-                {/* Digit subscript */}
-                <span className="text-[10px] font-mono text-slate-400 mt-0.5">
-                  {r.winning_digit ?? '-'}
-                </span>
-
-                {/* Latest badge glow */}
-                {idx === 0 && (
-                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-amber-400 rounded-full ring-2 ring-slate-900 animate-ping" />
-                )}
-              </button>
-            );
-          })
-        )}
-      </div>
-    </div>
+      {recent.length === 0 ? (
+        <p className="py-8 text-center text-sm text-fg-muted">No draws yet. The first ball drops soon.</p>
+      ) : (
+        <>
+          <div className="grid grid-cols-[1fr_auto_4.5rem_3.5rem_1rem] items-center gap-x-3 border-b border-gold-500/20 px-2 pb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-dim">
+            <span>Round</span>
+            <span>No.</span>
+            <span>Result</span>
+            <span className="text-right">Paid</span>
+            <span />
+          </div>
+          <ul className="mt-1 space-y-0.5">
+            {visible.map((r) => {
+              const isBig = r.winning_choice === 'BIG';
+              return (
+                <li key={r.id}>
+                  <button
+                    onClick={() => onSelectRound?.(r)}
+                    className="grid min-h-12 w-full grid-cols-[1fr_auto_4.5rem_3.5rem_1rem] items-center gap-x-3 rounded-xl px-2 text-left transition-colors hover:bg-gold-500/[0.06]"
+                  >
+                    <span className="truncate font-mono text-xs text-fg-muted">#{r.id.slice(0, 8).toUpperCase()}</span>
+                    <NumberBall digit={r.winning_digit ?? 0} size="md" />
+                    <span
+                      className={`font-display text-[13px] font-semibold uppercase tracking-wider ${
+                        isBig ? 'text-big-400' : 'text-fg'
+                      }`}
+                    >
+                      {isBig ? 'Big' : 'Small'}
+                    </span>
+                    <span className="text-right text-sm font-semibold tabular text-gold-300">
+                      ×{r.winning_multiplier.toFixed(2)}
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-gold-600" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {recent.length > 8 && (
+            <button
+              onClick={() => setExpanded((e) => !e)}
+              className="mt-2 min-h-11 w-full rounded-xl border border-gold-500/30 font-display text-xs font-semibold uppercase tracking-[0.14em] text-gold-300 transition-colors hover:border-gold-400 hover:bg-gold-500/[0.06]"
+            >
+              {expanded ? 'Show less' : `Show all ${recent.length}`}
+            </button>
+          )}
+        </>
+      )}
+    </section>
   );
 };

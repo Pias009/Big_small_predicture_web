@@ -1,16 +1,8 @@
-import React, { useEffect, useState, useRef, useTransition } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
 import confetti from 'canvas-confetti';
-import {
-  TrendingUp,
-  ShieldAlert,
-  Info,
-  CheckCircle2,
-  AlertCircle,
-  HelpCircle,
-  Activity,
-  Layers,
-} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { CheckCircle2, AlertCircle, Info } from 'lucide-react';
 import type {
   Choice,
   IntervalSeconds,
@@ -23,9 +15,10 @@ import type {
   OddsUpdatePayload,
   RoundResultPayload,
   StateSyncPayload,
+  LiveFeedBet,
 } from './types/game';
 import { Header } from './components/Header';
-import { CircularCountdown } from './components/CircularCountdown';
+import { RoundHero } from './components/RoundHero';
 import { BettingPanel } from './components/BettingPanel';
 import { HistoryRibbon } from './components/HistoryRibbon';
 import { UserBetsLedger } from './components/UserBetsLedger';
@@ -35,17 +28,39 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { DepositModal } from './components/DepositModal';
 import { RoundDetailModal } from './components/RoundDetailModal';
 import { ResultPopup, ResultPopupData } from './components/ResultPopup';
+import { MobileTabBar, MobileTab } from './components/MobileTabBar';
+import { Lobby } from './components/lobby/Lobby';
 import { soundEffects } from './utils/audio';
-import type { LiveFeedBet } from './types/game';
 
 const INTERVALS: IntervalSeconds[] = [30, 60, 180, 300];
+
+// Hash routes: `#/` is the casino lobby, `#/big-small` is the game table.
+type Route = 'lobby' | 'game';
+const parseRoute = (): Route => (window.location.hash.replace(/^#\/?/, '') === 'big-small' ? 'game' : 'lobby');
 
 export default function App() {
   const socketRef = useRef<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [activeInterval, setActiveInterval] = useState<IntervalSeconds>(30);
   const [viewMode, setViewMode] = useState<'player' | 'admin'>('player');
-  const [mobileTab, setMobileTab] = useState<'arena' | 'trends' | 'live_bets' | 'ledger'>('arena');
+  const [mobileTab, setMobileTab] = useState<MobileTab>('arena');
+  const [route, setRoute] = useState<Route>(parseRoute);
+  // Socket handlers read the route without re-subscribing
+  const routeRef = useRef(route);
+  routeRef.current = route;
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setRoute(parseRoute());
+      window.scrollTo({ top: 0 });
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const navigate = (to: Route) => {
+    window.location.hash = to === 'game' ? '#/big-small' : '#/';
+  };
   const [roundResultPopupData, setRoundResultPopupData] = useState<ResultPopupData | null>(null);
   const [balanceDelta, setBalanceDelta] = useState<{ amount: number; type: 'plus' | 'minus'; id: number } | null>(null);
   const [livePeerBets, setLivePeerBets] = useState<LiveFeedBet[]>([]);
@@ -200,7 +215,7 @@ export default function App() {
       });
 
       // SFX for freeze window warning (closes before 5s)
-      if (payload.remainingSeconds === 5 && payload.intervalSeconds === activeInterval) {
+      if (payload.remainingSeconds === 5 && payload.intervalSeconds === activeInterval && routeRef.current === 'game') {
         soundEffects.lockWarning();
       }
     });
@@ -263,7 +278,7 @@ export default function App() {
     socket.on('BET_CONFIRMED', (data: { bet: Bet; updatedBalance: number }) => {
       setUserBets((prev) => [data.bet, ...prev]);
       setCurrentUser((prev) => ({ ...prev, balance: data.updatedBalance }));
-      notify('success', `Bet of $${data.bet.amount} confirmed on ${data.bet.choice}!`);
+      notify('success', `Bet accepted: $${data.bet.amount} on ${data.bet.choice === 'BIG' ? 'Big' : 'Small'}`);
     });
 
     // BET_ERROR
@@ -334,6 +349,8 @@ export default function App() {
             particleCount: 80,
             spread: 70,
             origin: { y: 0.6 },
+            colors: ['#f6dc8a', '#e9c25b', '#d4a537', '#d11f2a', '#f7f1de'],
+            disableForReducedMotion: true,
           });
           triggerBalanceDelta(myOutcome.winAmount, 'plus');
           setRoundResultPopupData({
@@ -365,8 +382,8 @@ export default function App() {
             timestamp: Date.now(),
           });
         }
-      } else {
-        // Spectator: show round result popup for 2s every round without background blur
+      } else if (routeRef.current === 'game' && result.intervalSeconds === activeInterval) {
+        // Spectator at this table: brief, non-blocking result banner
         setRoundResultPopupData({
           roundId: result.roundId,
           intervalSeconds: result.intervalSeconds,
@@ -468,7 +485,7 @@ export default function App() {
     socketRef.current.emit('ADMIN_FORCE_SETTLE_NOW', {
       intervalSeconds: activeInterval,
     });
-    notify('info', `⚡ Triggered instant settlement for ${activeInterval}s round`);
+    notify('info', `Triggered instant settlement for ${activeInterval}s round`);
   };
 
   const handleSelectUser = (userId: string) => {
@@ -503,9 +520,36 @@ export default function App() {
       : 0,
   };
 
+  const pendingBetCount = activeRound
+    ? userBets.filter((b) => b.round_id === activeRound.id && b.status === 'pending').length
+    : 0;
+
+  const handleTabChange = (tab: MobileTab) => {
+    soundEffects.click();
+    setMobileTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // On phones only the active tab's sections render; from `lg` everything is visible.
+  const show = (tab: MobileTab) => (mobileTab === tab ? 'block' : 'hidden lg:block');
+  const isPlayer = viewMode === 'player';
+  const isLobby = isPlayer && route === 'lobby';
+  const isGame = isPlayer && route === 'game';
+
+  const goToGame = (interval?: IntervalSeconds) => {
+    soundEffects.click();
+    if (interval) setActiveInterval(interval);
+    setMobileTab('arena');
+    navigate('game');
+  };
+
+  const goToLobby = () => {
+    setViewMode('player');
+    navigate('lobby');
+  };
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-emerald-500/30 selection:text-emerald-200">
-      {/* Top Header */}
+    <div className="flex min-h-screen flex-col text-fg">
       <Header
         currentUser={currentUser}
         usersList={usersList}
@@ -522,36 +566,60 @@ export default function App() {
         isConnected={isConnected}
         intervalTimers={intervalTimers}
         balanceDelta={balanceDelta}
+        variant={isLobby ? 'lobby' : 'game'}
+        onHome={goToLobby}
       />
 
-      {/* Notification Toast */}
-      {notification && (
-        <div className="fixed bottom-6 right-6 z-50 animate-in slide-in-from-bottom-5 duration-300">
-          <div
-            className={`flex items-center gap-3 px-4 py-3 rounded-2xl shadow-2xl border text-sm font-medium ${
-              notification.type === 'success'
-                ? 'bg-emerald-950/90 text-emerald-200 border-emerald-500/60 shadow-emerald-950/50'
-                : notification.type === 'error'
-                ? 'bg-rose-950/90 text-rose-200 border-rose-500/60 shadow-rose-950/50'
-                : 'bg-slate-900/95 text-slate-200 border-slate-700 shadow-slate-950/50'
+      {/* Toast: above the bet bar on phones, bottom-right on desktop */}
+      <AnimatePresence>
+        {notification && (
+          <motion.div
+            key={notification.message}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 12 }}
+            transition={{ duration: 0.2 }}
+            role="status"
+            className={`fixed inset-x-4 z-50 flex justify-center lg:inset-x-auto lg:bottom-6 lg:right-6 ${
+              isGame && mobileTab === 'arena'
+                ? 'bottom-[calc(10.5rem+env(safe-area-inset-bottom))]'
+                : 'bottom-[calc(5rem+env(safe-area-inset-bottom))]'
             }`}
           >
-            {notification.type === 'success' ? (
-              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-            ) : notification.type === 'error' ? (
-              <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
-            ) : (
-              <Info className="w-5 h-5 text-indigo-400 shrink-0" />
-            )}
-            <span>{notification.message}</span>
-          </div>
-        </div>
-      )}
+            <div
+              className={`board flex max-w-sm items-center gap-2.5 rounded-2xl px-4 py-3 text-sm font-semibold ${
+                notification.type === 'success'
+                  ? 'text-gold-200'
+                  : notification.type === 'error'
+                  ? 'text-loss-300'
+                  : 'text-fg'
+              }`}
+            >
+              {notification.type === 'success' ? (
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-gold-400" />
+              ) : notification.type === 'error' ? (
+                <AlertCircle className="h-5 w-5 shrink-0 text-loss-400" />
+              ) : (
+                <Info className="h-5 w-5 shrink-0 text-fg-muted" />
+              )}
+              <span>{notification.message}</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-3.5 sm:py-6 space-y-4 sm:space-y-6">
-        {viewMode === 'admin' ? (
-          /* Institutional Admin Control Center */
+      <main
+        className={`mx-auto w-full max-w-6xl flex-1 px-4 pt-4 lg:px-6 lg:pb-10 lg:pt-6 ${
+          !isPlayer
+            ? 'pb-8'
+            : isLobby
+            ? 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]'
+            : mobileTab === 'arena'
+            ? 'pb-[calc(10.5rem+env(safe-area-inset-bottom))]'
+            : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]'
+        }`}
+      >
+        {!isPlayer ? (
           <AdminDashboard
             activeInterval={activeInterval}
             currentRound={activeRound}
@@ -564,60 +632,71 @@ export default function App() {
             onTogglePause={handleTogglePause}
             onForceSettleNow={handleForceSettleNow}
           />
+        ) : isLobby ? (
+          <Lobby
+            currentUser={currentUser}
+            stats={stats}
+            intervals={INTERVALS}
+            intervalTimers={intervalTimers}
+            recentRounds={recentHistory[30] || []}
+            liveBets={livePeerBets}
+            onPlay={goToGame}
+            onOpenCashier={() => setIsDepositOpen(true)}
+            notify={notify}
+          />
         ) : (
-          /* Player Dashboard */
-          <div className="space-y-4 sm:space-y-6">
-            {/* Top Row: Circular Timer + Betting Panel */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
-              {/* Left Column: Circular Timer Display (5 Cols) */}
-              <div className="lg:col-span-5">
-                <CircularCountdown
+          <div className="lg:grid lg:grid-cols-12 lg:items-start lg:gap-6">
+            <div className="space-y-4 lg:col-span-7 lg:space-y-6">
+              <div className={`${show('arena')} space-y-4 lg:space-y-6`}>
+                <RoundHero
                   round={activeRound}
                   intervalSeconds={activeInterval}
                   remainingSeconds={activeRemaining}
+                  recentRounds={recentHistory[activeInterval] || []}
                   lastSettledResult={lastSettledResults[activeInterval]}
                 />
-              </div>
-
-              {/* Right Column: Interactive Betting Panel (7 Cols) */}
-              <div className="lg:col-span-7">
                 <BettingPanel
                   round={activeRound}
                   userBalance={currentUser.balance}
                   userBetsThisRound={userBetsThisRound}
                   onPlaceBet={handlePlaceBet}
                   isLocked={isLocked}
+                  remainingSeconds={activeRemaining}
+                  houseCutPercent={settings.houseCutPercent}
                 />
+                <LivePeerBets bets={livePeerBets} activeInterval={activeInterval} limit={8} />
+              </div>
+              <div className={show('ledger')}>
+                <UserBetsLedger bets={userBets} currentRound={activeRound} />
               </div>
             </div>
 
-            {/* Middle Row: Recent 20 Rounds History Ribbon */}
-            <HistoryRibbon
-              rounds={recentHistory[activeInterval] || []}
-              onSelectRound={(r) => setInspectingRound(r)}
-            />
-
-            {/* Bottom Row: User Bets Ledger & Past History */}
-            <UserBetsLedger bets={userBets} currentRound={activeRound} />
+            <div className="space-y-4 lg:col-span-5 lg:space-y-6">
+              <div className={`${show('trends')} space-y-4 lg:space-y-6`}>
+                <HistoryRibbon
+                  rounds={recentHistory[activeInterval] || []}
+                  onSelectRound={(r) => setInspectingRound(r)}
+                />
+                <RoadmapTrends rounds={recentHistory[activeInterval] || []} intervalSeconds={activeInterval} />
+              </div>
+            </div>
           </div>
         )}
       </main>
 
-      {/* Footer Info */}
-      <footer className="border-t border-slate-900 bg-slate-950/80 py-4 text-center text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>ApexPredict High-Frequency Prediction Protocol &bull; 2026</span>
-          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-4 text-[11px] font-mono">
-            <span>Betting Freeze: Closes before 5s</span>
-            <span>&bull;</span>
-            <span>House Edge: {settings.houseCutPercent}%</span>
-            <span>&bull;</span>
-            <span>Sub-second Server Engine</span>
-          </div>
+      <footer className="rail hidden border-t border-gold-500/30 py-5 text-xs text-fg-dim lg:block">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6">
+          <span className="font-display tracking-[0.12em]">APEX PREDICT · 2026</span>
+          <span className="flex items-center gap-4">
+            <span>No bets in the last 5s</span>
+            <span>House edge {settings.houseCutPercent}%</span>
+            <span>18+ · Play responsibly</span>
+          </span>
         </div>
       </footer>
 
-      {/* Deposit Modal */}
+      {isGame && <MobileTabBar active={mobileTab} onChange={handleTabChange} pendingBets={pendingBetCount} />}
+
       <DepositModal
         isOpen={isDepositOpen}
         onClose={() => setIsDepositOpen(false)}
@@ -625,18 +704,9 @@ export default function App() {
         currentBalance={currentUser.balance}
       />
 
-      {/* Round Detail Inspector Modal */}
-      <RoundDetailModal
-        round={inspectingRound}
-        onClose={() => setInspectingRound(null)}
-      />
+      <RoundDetailModal round={inspectingRound} onClose={() => setInspectingRound(null)} />
 
-      {/* Every-time 2-Second Result Popup (Win / Loss / Outcome) */}
-      <ResultPopup
-        data={roundResultPopupData}
-        onClose={() => setRoundResultPopupData(null)}
-        durationMs={2000}
-      />
+      <ResultPopup data={roundResultPopupData} onClose={() => setRoundResultPopupData(null)} durationMs={2000} />
     </div>
   );
 }

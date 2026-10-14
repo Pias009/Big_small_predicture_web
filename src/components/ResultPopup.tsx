@@ -1,6 +1,8 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { Trophy, TrendingDown, Clock, X, Zap } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import { Crown, X } from 'lucide-react';
 import type { Choice, IntervalSeconds } from '../types/game';
+import { NumberBall } from './NumberBall';
 
 export interface ResultPopupData {
   roundId: string;
@@ -19,175 +21,139 @@ export interface ResultPopupData {
 interface ResultPopupProps {
   data: ResultPopupData | null;
   onClose: () => void;
-  durationMs?: number; // 2000ms (2s)
+  durationMs?: number;
 }
 
-export const ResultPopup: React.FC<ResultPopupProps> = ({
-  data,
-  onClose,
-  durationMs = 2000,
-}) => {
-  const [progress, setProgress] = useState(100);
+const money = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export const ResultPopup: React.FC<ResultPopupProps> = ({ data, onClose, durationMs = 2000 }) => {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // Auto-close strictly after 2 seconds (2000ms) with a smooth progress bar
   useEffect(() => {
     if (!data) return;
-
-    setProgress(100);
-    const startTime = Date.now();
-
-    const interval = setInterval(() => {
-      const elapsed = Date.now() - startTime;
-      const remainingPct = Math.max(0, 100 - (elapsed / durationMs) * 100);
-      setProgress(remainingPct);
-    }, 16);
-
-    const timer = setTimeout(() => {
-      onCloseRef.current();
-    }, durationMs);
-
-    return () => {
-      clearInterval(interval);
-      clearTimeout(timer);
-    };
+    const timer = setTimeout(() => onCloseRef.current(), durationMs);
+    return () => clearTimeout(timer);
   }, [data?.roundId, data?.timestamp, durationMs]);
 
-  if (!data) return null;
-
-  const isWin = data.userOutcome === 'won';
-  const isLoss = data.userOutcome === 'lost';
-  const isBig = data.winningChoice === 'BIG';
+  const key = data ? `${data.roundId}-${data.timestamp}` : 'none';
+  const isSpectator = data?.userOutcome === 'spectator';
+  const isWin = data?.userOutcome === 'won';
+  const isBig = data?.winningChoice === 'BIG';
 
   return (
-    /* Floating container with ZERO background blur - user background stays 100% visible and sharp */
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/20 pointer-events-auto animate-in fade-in zoom-in-95 duration-150 cursor-pointer"
-      style={{ backdropFilter: 'none', WebkitBackdropFilter: 'none' }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-[340px] sm:max-w-sm rounded-3xl p-5 sm:p-6 shadow-2xl relative border-2 overflow-hidden transition-all cursor-default bg-slate-900 ${
-          isWin
-            ? 'border-emerald-400 shadow-emerald-950/90 ring-4 ring-emerald-500/20'
-            : isLoss
-            ? 'border-rose-500 shadow-rose-950/90 ring-4 ring-rose-500/20'
-            : 'border-indigo-400 shadow-indigo-950/80 ring-4 ring-indigo-500/20'
-        }`}
-      >
-        {/* Close Button top-right */}
-        <button
-          onClick={onClose}
-          className="absolute top-3 right-3 p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer z-10"
-          aria-label="Close"
+    <AnimatePresence>
+      {data && isSpectator && (
+        /* Non-blocking dealer call for rounds the player sat out */
+        <motion.div
+          key={key}
+          initial={{ opacity: 0, y: -12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -12 }}
+          transition={{ duration: 0.2 }}
+          className="pointer-events-none fixed inset-x-0 top-[132px] z-50 flex justify-center px-4"
+          role="status"
         >
-          <X className="w-4 h-4" />
-        </button>
+          <div className="board pointer-events-auto flex items-center gap-3 rounded-full py-1.5 pl-1.5 pr-4">
+            <NumberBall digit={data.winningDigit} size="md" />
+            <span className="font-display text-sm font-semibold uppercase tracking-[0.12em] text-fg">
+              {data.winningDigit} · <span className={isBig ? 'text-big-300' : 'text-fg'}>{isBig ? 'Big' : 'Small'}</span> wins
+            </span>
+            <span className="text-sm font-bold tabular text-gold-300">×{data.multiplier.toFixed(2)}</span>
+          </div>
+        </motion.div>
+      )}
 
-        {/* 2-Second Progress Countdown Bar at the very top */}
-        <div className="absolute top-0 left-0 right-0 h-1.5 bg-slate-950">
-          <div
-            className={`h-full transition-all duration-75 ease-linear ${
-              isWin ? 'bg-emerald-400' : isLoss ? 'bg-rose-500' : 'bg-indigo-400'
-            }`}
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-
-        {/* Content Box */}
-        <div className="flex flex-col items-center text-center space-y-3 pt-1">
-          {/* Status Icon */}
-          <div
-            className={`w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center shadow-lg ${
-              isWin
-                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-400 animate-bounce'
-                : isLoss
-                ? 'bg-rose-500/20 border border-rose-400/50 text-rose-400'
-                : 'bg-indigo-500/20 border border-indigo-400/50 text-indigo-400'
+      {data && !isSpectator && (
+        <motion.div
+          key={key}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.15 }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-6"
+          role="alertdialog"
+          aria-label={isWin ? 'You won' : 'You lost'}
+        >
+          <motion.div
+            initial={{ scale: 0.88, y: 12 }}
+            animate={{ scale: 1, y: 0 }}
+            exit={{ scale: 0.95, opacity: 0 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+            onClick={(e) => e.stopPropagation()}
+            className={`board relative w-full max-w-[340px] overflow-hidden rounded-3xl p-6 text-center ${
+              isWin ? 'shadow-[0_0_60px_-10px_rgb(233_194_91/0.6)]' : ''
             }`}
           >
-            {isWin ? (
-              <Trophy className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-            ) : isLoss ? (
-              <TrendingDown className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-            ) : (
-              <Zap className="w-7 h-7 sm:w-8 sm:h-8 stroke-[2.2]" />
-            )}
-          </div>
+            {/* Auto-close timer */}
+            <div className="absolute inset-x-0 top-0 h-1 bg-white/[0.06]">
+              <motion.div
+                initial={{ width: '100%' }}
+                animate={{ width: '0%' }}
+                transition={{ duration: durationMs / 1000, ease: 'linear' }}
+                className={`h-full ${isWin ? 'bg-gold-400' : 'bg-loss-400'}`}
+              />
+            </div>
 
-          {/* Heading */}
-          <div>
-            <span
-              className={`text-[11px] font-mono uppercase tracking-widest font-black ${
-                isWin ? 'text-emerald-400' : isLoss ? 'text-rose-400' : 'text-indigo-400'
+            <div
+              className={`pointer-events-none absolute -top-24 left-1/2 h-48 w-56 -translate-x-1/2 rounded-full blur-3xl ${
+                isWin ? 'bg-gold-400/30' : 'bg-big-600/20'
+              }`}
+            />
+
+            <button
+              onClick={onClose}
+              aria-label="Close"
+              className="absolute right-2 top-3 grid h-11 w-11 place-items-center rounded-full text-fg-muted hover:bg-gold-500/10 hover:text-gold-300"
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            {isWin ? (
+              <div className="btn-gold relative mx-auto grid h-16 w-16 place-items-center rounded-full ring-4 ring-gold-700/40">
+                <Crown className="h-8 w-8" />
+              </div>
+            ) : (
+              <div className="relative mx-auto">
+                <NumberBall digit={data.winningDigit} size="custom" className="mx-auto h-16 w-16 text-2xl" />
+              </div>
+            )}
+
+            <p
+              className={`relative mt-4 font-display text-2xl font-bold uppercase tracking-[0.18em] ${
+                isWin ? 'gold-text' : 'text-fg-muted'
               }`}
             >
-              {isWin ? '🎉 YOU WON!' : isLoss ? '💔 YOU LOST' : '🎯 ROUND SETTLED'}
-            </span>
-            <div className="mt-0.5">
-              {isWin ? (
-                <div className="text-emerald-400 font-mono text-3xl sm:text-4xl font-black tracking-tight">
-                  +${data.winAmount.toFixed(2)}
+              {isWin ? 'Winner' : 'House wins'}
+            </p>
+            <p className={`relative mt-1 font-display text-4xl font-semibold tabular ${isWin ? 'text-gold-200' : 'text-fg'}`}>
+              {isWin ? `+$${money(data.winAmount)}` : `−$${money(data.lossAmount)}`}
+            </p>
+            {!isWin && <p className="relative mt-1 text-sm text-fg-dim">Better luck next round</p>}
+
+            <div className="relative mt-5 flex items-center justify-between rounded-2xl border border-gold-500/25 bg-black/40 p-3 text-left">
+              <div className="flex items-center gap-2.5">
+                <NumberBall digit={data.winningDigit} size="md" />
+                <div className="leading-tight">
+                  <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-dim">Result</span>
+                  <span className={`text-sm font-bold ${isBig ? 'text-big-300' : 'text-fg'}`}>
+                    {isBig ? 'Big' : 'Small'} · <span className="text-gold-300">×{data.multiplier.toFixed(2)}</span>
+                  </span>
                 </div>
-              ) : isLoss ? (
-                <div className="text-rose-400 font-mono text-3xl sm:text-4xl font-black tracking-tight">
-                  -${data.lossAmount.toFixed(2)}
-                </div>
-              ) : (
-                <div className="text-slate-100 font-mono text-2xl sm:text-3xl font-black tracking-tight">
-                  {data.winningChoice} ({data.winningDigit})
+              </div>
+              {data.playerChoice && (
+                <div className="text-right leading-tight">
+                  <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-dim">Your bet</span>
+                  <span className="text-sm font-bold text-fg">
+                    {data.playerChoice === 'BIG' ? 'Big' : 'Small'} · ${money(data.totalStake ?? 0)}
+                  </span>
                 </div>
               )}
             </div>
-          </div>
-
-          {/* Result Badge Details Table */}
-          <div className="w-full bg-slate-950 border border-slate-800 rounded-2xl p-3 space-y-2 text-xs font-mono">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Winning Result:</span>
-              <span
-                className={`font-black px-2 py-0.5 rounded text-xs ${
-                  isBig
-                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                    : 'bg-indigo-950 text-indigo-300 border border-indigo-800'
-                }`}
-              >
-                {data.winningChoice} (Digit {data.winningDigit})
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Odds Multiplier:</span>
-              <span className="font-bold text-amber-400">{data.multiplier.toFixed(2)}x</span>
-            </div>
-
-            {data.playerChoice && (
-              <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
-                <span className="text-slate-400">Your Prediction:</span>
-                <span className={`font-bold ${data.playerChoice === data.winningChoice ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {data.playerChoice} (${data.totalStake ?? 0})
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* 2s Timer Indicator Text & Tap to close */}
-          <div className="w-full flex items-center justify-between text-[11px] font-mono text-slate-500 pt-0.5">
-            <span className="flex items-center gap-1 text-[11px]">
-              <Clock className="w-3 h-3 text-slate-400 animate-spin" />
-              Auto-closing in 2s
-            </span>
-            <button
-              onClick={onClose}
-              className="text-slate-400 hover:text-slate-200 transition-colors cursor-pointer underline text-[11px]"
-            >
-              Close
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

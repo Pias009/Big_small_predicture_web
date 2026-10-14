@@ -1,74 +1,90 @@
 import React from 'react';
-import { Users2, ArrowUpRight, ShieldCheck } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
 import type { LiveFeedBet, IntervalSeconds } from '../types/game';
+import { MiniChip, SectionTitle } from './Casino';
 
 interface LivePeerBetsProps {
   bets: LiveFeedBet[];
   activeInterval: IntervalSeconds;
+  limit?: number;
 }
 
-export const LivePeerBets: React.FC<LivePeerBetsProps> = ({ bets, activeInterval }) => {
-  const filteredBets = bets.filter((b) => b.intervalSeconds === activeInterval).slice(0, 15);
+/** Pick the chip a player would have pushed for this amount. */
+const chipFor = (amount: number) =>
+  amount >= 5000 ? 5000 : amount >= 1000 ? 1000 : amount >= 500 ? 500 : amount >= 100 ? 100 : amount >= 50 ? 50 : 10;
+
+export const LivePeerBets: React.FC<LivePeerBetsProps> = ({ bets, activeInterval, limit = 8 }) => {
+  const filtered = bets.filter((b) => b.intervalSeconds === activeInterval).slice(0, limit);
+  const bigTotal = filtered.filter((b) => b.choice === 'BIG').reduce((s, b) => s + b.amount, 0);
+  const smallTotal = filtered.filter((b) => b.choice === 'SMALL').reduce((s, b) => s + b.amount, 0);
 
   return (
-    <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg">
-      <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
-        <div className="flex items-center gap-2">
-          <Users2 className="w-4 h-4 text-emerald-400" />
-          <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-200">
-            Live Peer Wagers ({activeInterval}s)
-          </h3>
-        </div>
-        <span className="flex items-center gap-1.5 text-[11px] font-mono text-emerald-400">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          Streaming Live
-        </span>
-      </div>
+    <section aria-label="Live bets" className="surface rounded-3xl p-4 sm:p-5">
+      <SectionTitle
+        sub="Players at this table"
+        aside={
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-gold-500/40 bg-black/30 px-2.5 py-1 text-xs font-medium text-gold-300">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#3ddc84]" />
+            Live
+          </span>
+        }
+      >
+        Live bets
+      </SectionTitle>
 
-      <div className="space-y-1.5 max-h-[300px] overflow-y-auto scrollbar-thin pr-1">
-        {filteredBets.length === 0 ? (
-          <div className="text-center py-6 text-xs text-slate-500">
-            Awaiting player activity in this round...
+      {filtered.length > 0 && (
+        <div className="mb-3 grid grid-cols-2 gap-2 text-xs font-medium">
+          <div className="flex items-center justify-between rounded-xl border border-gold-500/25 bg-onyx-800/80 px-3 py-2">
+            <span className="text-fg-muted">On Small</span>
+            <span className="font-semibold tabular text-fg">${smallTotal.toLocaleString()}</span>
           </div>
-        ) : (
-          filteredBets.map((b) => {
-            const isBig = b.choice === 'BIG';
-            return (
-              <div
-                key={b.id}
-                className="flex items-center justify-between py-2 px-3 bg-slate-950/70 border border-slate-800/80 rounded-xl text-xs font-mono transition-all hover:border-slate-700 animate-in fade-in slide-in-from-top-1 duration-200"
-              >
-                <div className="flex items-center gap-2.5">
-                  <div className="w-6 h-6 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-300">
-                    {b.username.slice(0, 2).toUpperCase()}
-                  </div>
-                  <div>
-                    <span className="text-slate-300 font-medium block text-xs leading-none">
-                      {b.username}
-                    </span>
-                    <span className="text-[10px] text-slate-500">{b.time}</span>
-                  </div>
-                </div>
+          <div className="flex items-center justify-between rounded-xl border border-gold-500/25 bg-big-950/80 px-3 py-2">
+            <span className="text-big-300">On Big</span>
+            <span className="font-semibold tabular text-fg">${bigTotal.toLocaleString()}</span>
+          </div>
+        </div>
+      )}
 
-                <div className="flex items-center gap-2">
+      <ul className="divide-y divide-gold-500/10">
+        {filtered.length === 0 ? (
+          <li className="py-8 text-center text-sm text-fg-muted">Waiting for players to join the table…</li>
+        ) : (
+          <AnimatePresence initial={false}>
+            {filtered.map((b) => {
+              const isBig = b.choice === 'BIG';
+              return (
+                <motion.li
+                  key={b.id}
+                  layout
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                  className="flex min-h-12 items-center gap-3 px-1 py-1"
+                >
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-ink-700 text-[11px] font-semibold text-gold-300 ring-1 ring-gold-500/40">
+                    {b.username.slice(0, 2).toUpperCase()}
+                  </span>
+                  <div className="min-w-0 flex-1 leading-tight">
+                    <span className="block truncate text-sm font-medium text-fg">{b.username}</span>
+                    <span className="text-xs text-fg-dim">{b.time}</span>
+                  </div>
                   <span
-                    className={`px-2 py-0.5 rounded font-black text-[10px] ${
-                      isBig
-                        ? 'bg-emerald-950/80 text-emerald-400 border border-emerald-800'
-                        : 'bg-indigo-950/80 text-indigo-400 border border-indigo-800'
+                    className={`rounded-md px-2 py-0.5 font-display text-[11px] font-semibold uppercase tracking-wider ${
+                      isBig ? 'bg-big-600 text-fg' : 'bg-onyx-700 text-fg ring-1 ring-gold-500/30'
                     }`}
                   >
-                    {b.choice}
+                    {isBig ? 'Big' : 'Small'}
                   </span>
-                  <span className="font-bold text-slate-200 text-xs">
-                    ${b.amount.toLocaleString()}
+                  <span className="flex w-20 items-center justify-end gap-1.5 text-sm font-semibold tabular text-fg">
+                    <MiniChip value={chipFor(b.amount)} />${b.amount.toLocaleString()}
                   </span>
-                </div>
-              </div>
-            );
-          })
+                </motion.li>
+              );
+            })}
+          </AnimatePresence>
         )}
-      </div>
-    </div>
+      </ul>
+    </section>
   );
 };

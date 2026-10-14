@@ -1,28 +1,194 @@
 @import "tailwindcss";
 
-@layer base {
-  body {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+/* ApexPredict casino tokens
+   Green felt table, gold markings, BIG = crimson velvet, SMALL = black onyx, wins paid in gold. */
+@theme {
+  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Cinzel', 'Times New Roman', serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Felt (darkest → lightest) */
+  --color-ink-950: #03110b;
+  --color-ink-900: #061d14;
+  --color-ink-850: #09261a;
+  --color-ink-800: #0d3122;
+  --color-ink-700: #13412e;
+  --color-ink-600: #1b573e;
+
+  /* Mahogany rail */
+  --color-rail-950: #0d0703;
+  --color-rail-900: #170d06;
+  --color-rail-800: #24150a;
+
+  --color-fg: #f7f1de;
+  --color-fg-muted: #d2c9a8;
+  --color-fg-dim: #a29b7c;
+
+  --color-gold-200: #fbeebc;
+  --color-gold-300: #f6dc8a;
+  --color-gold-400: #e9c25b;
+  --color-gold-500: #d4a537;
+  --color-gold-600: #a87c1f;
+  --color-gold-700: #7a5714;
+  --color-gold-950: #231a06;
+
+  /* BIG: crimson */
+  --color-big-300: #ff9a9a;
+  --color-big-400: #f05a5a;
+  --color-big-500: #d11f2a;
+  --color-big-600: #a3121c;
+  --color-big-700: #6e0a13;
+  --color-big-950: #2a0508;
+
+  /* SMALL: onyx */
+  --color-onyx-500: #4a4a4a;
+  --color-onyx-600: #2b2b2b;
+  --color-onyx-700: #1a1a1a;
+  --color-onyx-800: #111111;
+  --color-onyx-900: #080808;
+
+  /* Status */
+  --color-win-300: #f6dc8a;
+  --color-win-400: #e9c25b;
+  --color-win-500: #d4a537;
+  --color-win-950: #231a06;
+
+  --color-loss-300: #ffa3a3;
+  --color-loss-400: #f06e6e;
+  --color-loss-500: #d93a3a;
+  --color-loss-950: #2a0909;
+
+  --animate-marquee: marquee 40s linear infinite;
+  @keyframes marquee {
+    to {
+      transform: translateX(-50%);
+    }
   }
-  
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--color-fg);
+    background-color: #062016;
+    /* Felt: lit from above, vignetted edges, fine fibre noise */
+    background-image:
+      radial-gradient(120% 70% at 50% -10%, rgb(32 120 80 / 0.55), transparent 60%),
+      radial-gradient(110% 60% at 50% 115%, rgb(0 0 0 / 0.65), transparent 60%),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    background-attachment: fixed;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-gold-400);
+    outline-offset: 2px;
+    border-radius: 0.75rem;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
   .font-mono-numbers {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
 }
 
-/* Custom sleek scrollbar */
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* Felt panel with a gold table marking */
+@utility surface {
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgb(255 255 255 / 0.045), transparent 60%),
+    var(--color-ink-850);
+  border: 1px solid rgb(233 194 91 / 0.24);
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 0.35),
+    inset 0 1px 0 rgb(255 255 255 / 0.05),
+    0 18px 40px -22px rgb(0 0 0 / 0.85);
+}
+
+/* Black lacquer dealer board with a double gold frame */
+@utility board {
+  background: linear-gradient(180deg, #121212, #050505);
+  border: 1px solid rgb(233 194 91 / 0.55);
+  box-shadow:
+    inset 0 0 0 4px #0a0a0a,
+    inset 0 0 0 5px rgb(233 194 91 / 0.2),
+    0 20px 44px -20px rgb(0 0 0 / 0.9);
+}
+
+/* Mahogany rail (header, bet bar, tab bar) */
+@utility rail {
+  background: linear-gradient(180deg, var(--color-rail-800), var(--color-rail-950));
+}
+
+@utility gold-text {
+  background: linear-gradient(180deg, var(--color-gold-200) 0%, var(--color-gold-400) 48%, var(--color-gold-600) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@utility btn-gold {
+  background: linear-gradient(180deg, var(--color-gold-300) 0%, var(--color-gold-500) 55%, var(--color-gold-600) 100%);
+  color: #2a1a02;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.55),
+    inset 0 -2px 0 rgb(0 0 0 / 0.18),
+    0 10px 26px -12px rgb(212 165 55 / 0.9);
+}
+
+/* Casino chip: striped edge, coloured face. Colour comes from --chip, label colour from --chip-ink */
+@utility casino-chip {
+  border-radius: 9999px;
+  color: var(--chip-ink, #fff);
+  background:
+    radial-gradient(circle, var(--chip) 0 56%, transparent 57%),
+    repeating-conic-gradient(from 11.25deg, #f7f1de 0deg 22.5deg, var(--chip) 22.5deg 45deg);
+  box-shadow:
+    inset 0 0 0 2px rgb(0 0 0 / 0.25),
+    0 3px 0 rgb(0 0 0 / 0.45),
+    0 8px 14px -6px rgb(0 0 0 / 0.7);
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.35);
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.6);
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(51, 65, 85, 0.8);
+  background: var(--color-ink-600);
   border-radius: 9999px;
 }
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(71, 85, 105, 1);
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

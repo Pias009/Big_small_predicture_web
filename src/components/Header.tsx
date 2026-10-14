@@ -1,13 +1,6 @@
-import React, { useState } from 'react';
-import {
-  TrendingUp,
-  ShieldCheck,
-  Wallet,
-  PlusCircle,
-  Users,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import { Plus, Volume2, VolumeX, ShieldCheck, Check, ChevronDown, ChevronLeft, Gamepad2, Spade } from 'lucide-react';
 import type { User, IntervalSeconds } from '../types/game';
 import { soundManager, soundEffects } from '../utils/audio';
 
@@ -24,7 +17,23 @@ interface HeaderProps {
   isConnected: boolean;
   intervalTimers: Record<IntervalSeconds, number>;
   balanceDelta?: { amount: number; type: 'plus' | 'minus'; id: number } | null;
+  /** Lobby hides the table selector; game shows a back-to-lobby button. */
+  variant: 'lobby' | 'game';
+  onHome: () => void;
 }
+
+const INTERVAL_LABELS: Record<IntervalSeconds, string> = {
+  30: '30 Sec',
+  60: '1 Min',
+  180: '3 Min',
+  300: '5 Min',
+};
+
+const formatClock = (sec: number) =>
+  `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+
+const formatMoney = (n: number) =>
+  n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const Header: React.FC<HeaderProps> = ({
   currentUser,
@@ -39,8 +48,26 @@ export const Header: React.FC<HeaderProps> = ({
   isConnected,
   intervalTimers,
   balanceDelta,
+  variant,
+  onHome,
 }) => {
   const [isMuted, setIsMuted] = useState(() => soundManager.getMuted());
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMenuOpen(false);
+    document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   const handleToggleSound = () => {
     const next = soundManager.toggleMuted();
@@ -48,202 +75,226 @@ export const Header: React.FC<HeaderProps> = ({
     if (!next) soundEffects.click();
   };
 
-  const getIntervalLabel = (sec: IntervalSeconds) => {
-    switch (sec) {
-      case 30:
-        return '30s';
-      case 60:
-        return '1m';
-      case 180:
-        return '3m';
-      case 300:
-        return '5m';
-      default:
-        return `${sec}s`;
-    }
-  };
+  const initials = currentUser.username.slice(0, 2).toUpperCase();
 
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-        {/* Main Header Bar */}
-        <div className="flex items-center justify-between h-14 sm:h-16 gap-2 sm:gap-4">
-          {/* Brand Logo */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-emerald-500 via-teal-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-emerald-500/20 ring-1 ring-emerald-400/30 shrink-0">
-              <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5 text-slate-950 stroke-[2.5]" />
+    <header className="rail sticky top-0 z-40 border-b border-gold-500/40 shadow-[0_10px_30px_-12px_rgb(0_0_0/0.9)]">
+      <div className="mx-auto max-w-6xl px-4 lg:px-6">
+        {/* App bar */}
+        <div className="flex h-14 items-center justify-between gap-3">
+          {/* Brand */}
+          <div className="flex min-w-0 items-center gap-2.5">
+            {variant === 'game' && (
+              <button
+                onClick={onHome}
+                aria-label="Back to lobby"
+                className="-ml-2 grid h-11 w-9 shrink-0 place-items-center rounded-full text-gold-300 transition-colors hover:bg-gold-500/10"
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+            )}
+            <button onClick={onHome} aria-label="ApexPredict lobby" className="flex min-w-0 items-center gap-2.5 rounded-full text-left">
+            <div className="relative shrink-0">
+              <div className="btn-gold grid h-9 w-9 place-items-center rounded-full ring-2 ring-gold-700/60">
+                <Spade className="h-4 w-4 fill-current" />
+              </div>
+              <span
+                aria-label={isConnected ? 'Live' : 'Offline'}
+                className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-rail-900 sm:hidden ${
+                  isConnected ? 'bg-[#3ddc84]' : 'bg-loss-400'
+                }`}
+              />
             </div>
-            <div>
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <span className="font-extrabold text-base sm:text-lg tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-400 bg-clip-text text-transparent">
-                  APEX<span className="text-emerald-400">PREDICT</span>
-                </span>
-                <span className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-400 border border-emerald-800/60">
-                  <span className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'}`} />
-                  <span className="hidden xs:inline">{isConnected ? 'LIVE' : 'OFFLINE'}</span>
-                </span>
+            <div className="hidden min-w-0 leading-tight sm:block">
+              <div className="font-display text-[17px] font-bold tracking-[0.06em]">
+                <span className="gold-text">APEX</span>
+                <span className="text-fg"> PREDICT</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.2em] text-fg-dim">
+                <span className={`h-1.5 w-1.5 rounded-full ${isConnected ? 'bg-[#3ddc84]' : 'bg-loss-400'}`} />
+                {isConnected ? 'Live casino' : 'Offline'}
               </div>
             </div>
+            </button>
           </div>
 
-          {/* Desktop Interval Selector Tabs */}
-          <div className="hidden md:flex items-center p-1 bg-slate-900/90 border border-slate-800 rounded-xl">
+          {/* Wallet + account */}
+          <div className="flex shrink-0 items-center gap-2">
+            <div
+              className={`relative flex h-10 items-center rounded-full border bg-black/40 pl-3.5 pr-1 transition-colors duration-300 ${
+                balanceDelta?.type === 'plus'
+                  ? 'border-gold-300 shadow-[0_0_18px_-4px] shadow-gold-400'
+                  : 'border-gold-500/45'
+              }`}
+            >
+              <div className="mr-2 flex flex-col items-end leading-none">
+                <span className="text-[9px] font-semibold uppercase tracking-[0.18em] text-fg-dim">Chips</span>
+                <span className="mt-0.5 font-display text-[15px] font-bold tabular text-fg">
+                  ${formatMoney(currentUser.balance)}
+                </span>
+              </div>
+              <button
+                onClick={onOpenDeposit}
+                aria-label="Open cashier"
+                className="btn-gold grid h-8 w-8 place-items-center rounded-full transition-transform active:scale-90"
+              >
+                <Plus className="h-4 w-4 stroke-[3]" />
+              </button>
+
+              <AnimatePresence>
+                {balanceDelta && (
+                  <motion.span
+                    key={balanceDelta.id}
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 4 }}
+                    transition={{ duration: 0.2 }}
+                    className={`pointer-events-none absolute -bottom-3.5 right-10 rounded-full px-2 py-0.5 text-[11px] font-bold tabular shadow-lg ${
+                      balanceDelta.type === 'plus' ? 'btn-gold' : 'bg-rail-800 text-fg-muted ring-1 ring-gold-500/40'
+                    }`}
+                  >
+                    {balanceDelta.type === 'plus' ? '+' : '−'}${balanceDelta.amount.toFixed(2)}
+                  </motion.span>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Account menu */}
+            <div className="relative" ref={menuRef}>
+              <button
+                onClick={() => setMenuOpen((o) => !o)}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label="Account menu"
+                className="flex h-10 items-center gap-1 rounded-full border border-gold-500/45 bg-black/40 pl-1 pr-2 transition-colors hover:border-gold-400"
+              >
+                <span className="grid h-8 w-8 place-items-center rounded-full bg-ink-700 text-xs font-bold text-gold-300 ring-1 ring-gold-500/50">
+                  {initials}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-fg-muted transition-transform ${menuOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              <AnimatePresence>
+                {menuOpen && (
+                  <motion.div
+                    role="menu"
+                    initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                    transition={{ duration: 0.16 }}
+                    className="board absolute right-0 top-12 w-64 origin-top-right rounded-2xl p-2"
+                  >
+                    <p className="px-2.5 pb-1.5 pt-1.5 font-display text-[11px] font-semibold uppercase tracking-[0.16em] text-gold-400">
+                      Switch player
+                    </p>
+                    <div className="max-h-56 overflow-y-auto">
+                      {usersList.map((u) => {
+                        const active = u.id === currentUser.id;
+                        return (
+                          <button
+                            key={u.id}
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => {
+                              onSelectUser(u.id);
+                              setMenuOpen(false);
+                            }}
+                            className={`flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-sm transition-colors ${
+                              active ? 'bg-gold-500/10 text-fg' : 'text-fg-muted hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-ink-700 text-[11px] font-bold text-gold-300 ring-1 ring-gold-500/40">
+                              {u.username.slice(0, 2).toUpperCase()}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate font-medium">{u.username}</span>
+                            {active && <Check className="h-4 w-4 text-gold-400" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="my-1.5 h-px bg-gold-500/20" />
+
+                    <button
+                      role="menuitemcheckbox"
+                      aria-checked={!isMuted}
+                      onClick={handleToggleSound}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 text-sm text-fg-muted transition-colors hover:bg-white/[0.04]"
+                    >
+                      {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4 text-gold-400" />}
+                      <span className="flex-1 text-left font-medium">Table sounds</span>
+                      <span className={`text-xs font-semibold ${isMuted ? 'text-fg-dim' : 'text-gold-400'}`}>
+                        {isMuted ? 'Off' : 'On'}
+                      </span>
+                    </button>
+
+                    <button
+                      role="menuitem"
+                      onClick={() => {
+                        onToggleViewMode(viewMode === 'player' ? 'admin' : 'player');
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 text-sm text-fg-muted transition-colors hover:bg-white/[0.04]"
+                    >
+                      {viewMode === 'admin' ? <Gamepad2 className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
+                      <span className="flex-1 text-left font-medium">
+                        {viewMode === 'admin' ? 'Back to table' : 'Pit boss console'}
+                      </span>
+                    </button>
+
+                    <p className="px-2.5 pb-1 pt-2 text-[11px] text-fg-dim">18+ · Please play responsibly</p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
+
+        {/* Table selector */}
+        {variant === 'game' && (
+        <nav aria-label="Game table" className="pb-3">
+          <div className="grid grid-cols-4 gap-1 rounded-2xl border border-gold-500/30 bg-black/35 p-1">
             {intervals.map((sec) => {
               const active = activeInterval === sec;
               const remaining = intervalTimers[sec] ?? sec;
-              const isLocked = remaining <= 5;
+              const locked = remaining <= 5;
 
               return (
                 <button
                   key={sec}
                   onClick={() => onSelectInterval(sec)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all relative whitespace-nowrap cursor-pointer ${
-                    active
-                      ? 'bg-slate-800 text-white shadow-sm ring-1 ring-slate-700'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-                  }`}
+                  aria-pressed={active}
+                  className="relative flex min-h-12 flex-col items-center justify-center rounded-xl px-1 py-1.5"
                 >
-                  <span className={active ? 'text-emerald-400' : ''}>{getIntervalLabel(sec)}</span>
+                  {active && (
+                    <motion.span
+                      layoutId="interval-pill"
+                      transition={{ type: 'spring', stiffness: 500, damping: 38 }}
+                      className="btn-gold absolute inset-0 rounded-xl"
+                    />
+                  )}
                   <span
-                    className={`font-mono text-[11px] px-1 rounded ${
-                      isLocked
-                        ? 'bg-rose-950 text-rose-400 font-bold animate-pulse'
-                        : 'bg-slate-950/60 text-slate-400'
+                    className={`relative font-display text-[13px] font-bold leading-none tracking-wide ${
+                      active ? 'text-[#2a1a02]' : 'text-fg-muted'
                     }`}
                   >
-                    {remaining}s
+                    {INTERVAL_LABELS[sec]}
+                  </span>
+                  <span
+                    className={`relative mt-1 text-[12px] font-semibold leading-none tabular ${
+                      active ? (locked ? 'text-big-700' : 'text-[#4a3205]') : locked ? 'text-loss-400' : 'text-fg-dim'
+                    }`}
+                  >
+                    {formatClock(remaining)}
                   </span>
                 </button>
               );
             })}
           </div>
-
-          {/* User Balance Display & Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {/* Live Synchronized Wallet Balance Pill */}
-            <div
-              className={`relative flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl border transition-all duration-300 ${
-                balanceDelta?.type === 'plus'
-                  ? 'bg-emerald-950/50 border-emerald-400 shadow-lg shadow-emerald-500/25 ring-1 ring-emerald-400'
-                  : balanceDelta?.type === 'minus'
-                  ? 'bg-slate-900/90 border-amber-500/70 shadow-sm'
-                  : 'bg-slate-900/90 border-slate-800'
-              }`}
-            >
-              <div className="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-emerald-500/10 flex items-center justify-center text-emerald-400 shrink-0">
-                <Wallet className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              </div>
-              <div className="flex flex-col text-right">
-                <span className="text-[9px] sm:text-[10px] text-slate-400 uppercase tracking-wider font-medium hidden xs:block">
-                  Wallet
-                </span>
-                <span className="font-mono font-bold text-xs sm:text-sm text-emerald-400 tracking-tight">
-                  ${currentUser.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-              <button
-                onClick={onOpenDeposit}
-                title="Top up balance"
-                className="p-1 rounded-md text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors cursor-pointer min-h-[32px] min-w-[32px] flex items-center justify-center"
-              >
-                <PlusCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              </button>
-
-              {/* Floating Instant Delta Indicator */}
-              {balanceDelta && (
-                <div
-                  key={balanceDelta.id}
-                  className={`absolute -bottom-4 right-1 sm:right-2 font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded shadow-lg pointer-events-none animate-in fade-in slide-in-from-top-1 duration-200 ${
-                    balanceDelta.type === 'plus'
-                      ? 'bg-emerald-500 text-slate-950 ring-1 ring-emerald-300'
-                      : 'bg-amber-950 text-amber-300 border border-amber-600'
-                  }`}
-                >
-                  {balanceDelta.type === 'plus'
-                    ? `+$${balanceDelta.amount.toFixed(2)}`
-                    : `-$${balanceDelta.amount.toFixed(2)}`}
-                </div>
-              )}
-            </div>
-
-            {/* Sound Effects Toggle Button */}
-            <button
-              onClick={handleToggleSound}
-              title={isMuted ? 'Unmute Sound FX' : 'Mute Sound FX'}
-              className={`p-1.5 sm:p-2 rounded-xl border transition-colors cursor-pointer min-h-[36px] min-w-[36px] flex items-center justify-center ${
-                isMuted
-                  ? 'bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300'
-                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
-              }`}
-            >
-              {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            </button>
-
-            {/* Profile / User Switcher */}
-            <div className="relative group">
-              <select
-                aria-label="Switch User"
-                value={currentUser.id}
-                onChange={(e) => onSelectUser(e.target.value)}
-                className="appearance-none bg-slate-900/90 border border-slate-800 text-slate-300 text-[11px] sm:text-xs font-medium pl-6 sm:pl-7 pr-5 sm:pr-6 py-1.5 sm:py-2 rounded-xl hover:border-slate-700 cursor-pointer focus:outline-none focus:ring-1 focus:ring-emerald-500 transition-colors max-w-[85px] sm:max-w-none truncate min-h-[36px]"
-              >
-                {usersList.map((u) => (
-                  <option key={u.id} value={u.id} className="bg-slate-900 text-slate-200">
-                    {u.username}
-                  </option>
-                ))}
-              </select>
-              <div className="absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
-                <Users className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              </div>
-            </div>
-
-            {/* View Mode Toggle: Player vs Admin */}
-            <button
-              onClick={() => onToggleViewMode(viewMode === 'player' ? 'admin' : 'player')}
-              className={`flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-semibold border transition-all cursor-pointer min-h-[36px] ${
-                viewMode === 'admin'
-                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/40 hover:bg-amber-500/25'
-                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{viewMode === 'admin' ? 'Exit Admin' : 'Admin'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile Interval Selector Tabs Row */}
-        <div className="flex md:hidden items-center justify-between pb-2.5 pt-0.5 gap-1.5 overflow-x-auto no-scrollbar">
-          {intervals.map((sec) => {
-            const active = activeInterval === sec;
-            const remaining = intervalTimers[sec] ?? sec;
-            const isLocked = remaining <= 5;
-
-            return (
-              <button
-                key={sec}
-                onClick={() => onSelectInterval(sec)}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer min-h-[44px] ${
-                  active
-                    ? 'bg-slate-800 text-white border border-slate-700 shadow-sm'
-                    : 'bg-slate-900/80 border border-slate-800/80 text-slate-400'
-                }`}
-              >
-                <span className={active ? 'text-emerald-400 font-bold' : ''}>{getIntervalLabel(sec)}</span>
-                <span
-                  className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
-                    isLocked
-                      ? 'bg-rose-950 text-rose-400 font-bold animate-pulse'
-                      : 'bg-slate-950/80 text-slate-400'
-                  }`}
-                >
-                  {remaining}s
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        </nav>
+        )}
       </div>
     </header>
   );

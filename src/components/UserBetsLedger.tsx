@@ -1,211 +1,143 @@
 import React from 'react';
-import { ListFilter, CheckCircle2, XCircle, Clock } from 'lucide-react';
+import { Clock } from 'lucide-react';
 import type { Bet, Round } from '../types/game';
+import { SectionTitle } from './Casino';
 
 interface UserBetsLedgerProps {
   bets: Bet[];
   currentRound?: Round;
 }
 
+const money = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const ChoiceBadge: React.FC<{ choice: Bet['choice'] }> = ({ choice }) => (
+  <span
+    className={`grid h-9 w-9 shrink-0 place-items-center rounded-full font-display text-sm font-bold text-fg ring-[1.5px] ring-gold-500/80 ${
+      choice === 'BIG'
+        ? 'bg-[radial-gradient(circle_at_35%_30%,#ff7676,#d11f2a_50%,#6e0a13)]'
+        : 'bg-[radial-gradient(circle_at_35%_30%,#5a5a5a,#1a1a1a_50%,#000)]'
+    }`}
+  >
+    {choice === 'BIG' ? 'B' : 'S'}
+  </span>
+);
+
+const Stat: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+  <div className="rounded-2xl border border-gold-500/20 bg-black/25 p-3">
+    <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-dim">{label}</span>
+    {children}
+  </div>
+);
+
 export const UserBetsLedger: React.FC<UserBetsLedgerProps> = ({ bets, currentRound }) => {
-  const currentRoundBets = currentRound
+  const activeBets = currentRound
     ? bets.filter((b) => b.round_id === currentRound.id && b.status === 'pending')
     : [];
   const pastBets = bets.filter((b) => b.status !== 'pending');
+  const settled = pastBets.filter((b) => b.status === 'won' || b.status === 'lost');
+
+  const wins = settled.filter((b) => b.status === 'won').length;
+  const winRate = settled.length ? Math.round((wins / settled.length) * 100) : 0;
+  const net = settled.reduce((s, b) => s + (b.status === 'won' ? b.payout - b.amount : -b.amount), 0);
 
   return (
-    <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 sm:gap-4 shadow-lg">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <ListFilter className="w-4 h-4 text-emerald-400" />
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-            My Betting Ledger
-          </h3>
-        </div>
-        <span className="text-xs font-mono text-slate-500">
-          {bets.length} entries
-        </span>
+    <section aria-label="My bets" className="surface rounded-3xl p-4 sm:p-5">
+      <SectionTitle aside={<span className="text-xs text-fg-dim">{bets.length} total</span>}>My bets</SectionTitle>
+
+      {/* Summary */}
+      <div className="mb-4 grid grid-cols-3 gap-2">
+        <Stat label="Net">
+          <span
+            className={`mt-0.5 block truncate font-display text-base font-semibold tabular ${
+              net > 0 ? 'gold-text' : net < 0 ? 'text-loss-400' : 'text-fg'
+            }`}
+          >
+            {net >= 0 ? '+' : '−'}${money(Math.abs(net))}
+          </span>
+        </Stat>
+        <Stat label="Win rate">
+          <span className="mt-0.5 block font-display text-base font-semibold tabular text-fg">{winRate}%</span>
+        </Stat>
+        <Stat label="Settled">
+          <span className="mt-0.5 block font-display text-base font-semibold tabular text-fg">{settled.length}</span>
+        </Stat>
       </div>
 
-      {/* Active Bets in Current Round */}
-      {currentRoundBets.length > 0 && (
-        <div className="p-3 bg-slate-950/80 border border-emerald-900/40 rounded-xl space-y-2">
-          <div className="flex items-center justify-between text-xs text-emerald-400 font-semibold">
-            <span className="flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 animate-spin" />
-              Active This Round
+      {/* In this round */}
+      {activeBets.length > 0 && (
+        <div className="mb-4 rounded-2xl border border-gold-400/50 bg-gold-950/50 p-3">
+          <div className="mb-2 flex items-center justify-between text-xs font-semibold">
+            <span className="flex items-center gap-1.5 font-display uppercase tracking-[0.12em] text-gold-300">
+              <Clock className="h-3.5 w-3.5" />
+              On the table
             </span>
-            <span className="font-mono">
-              Total: ${currentRoundBets.reduce((s, b) => s + b.amount, 0).toLocaleString()}
-            </span>
+            <span className="tabular text-fg">${money(activeBets.reduce((s, b) => s + b.amount, 0))} staked</span>
           </div>
-
-          <div className="space-y-1.5">
-            {currentRoundBets.map((b) => {
-              const isBig = b.choice === 'BIG';
-              const mult = isBig
-                ? currentRound?.multiplier_big ?? 1.95
-                : currentRound?.multiplier_small ?? 1.95;
-              const estWin = (b.amount * mult).toFixed(2);
-
+          <ul className="space-y-1">
+            {activeBets.map((b) => {
+              const mult =
+                b.choice === 'BIG' ? currentRound?.multiplier_big ?? 1.95 : currentRound?.multiplier_small ?? 1.95;
               return (
-                <div
-                  key={b.id}
-                  className="flex items-center justify-between text-xs py-2 px-2.5 bg-slate-900/90 rounded-lg border border-slate-800/80"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`font-mono font-bold px-1.5 py-0.5 rounded text-[10px] ${
-                        isBig
-                          ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                          : 'bg-indigo-950 text-indigo-300 border border-indigo-800'
-                      }`}
-                    >
-                      {b.choice}
+                <li key={b.id} className="flex min-h-11 items-center gap-3">
+                  <ChoiceBadge choice={b.choice} />
+                  <div className="min-w-0 flex-1 leading-tight">
+                    <span className="block text-sm font-medium text-fg">
+                      {b.choice === 'BIG' ? 'Big' : 'Small'} · ${money(b.amount)}
                     </span>
-                    <span className="font-mono text-slate-200 font-bold">${b.amount}</span>
+                    <span className="text-xs text-fg-dim">Awaiting draw</span>
                   </div>
-                  <div className="font-mono text-slate-400 text-[11px]">
-                    Est. Return: <span className="text-emerald-400 font-bold">${estWin}</span>
+                  <div className="text-right leading-tight">
+                    <span className="block text-[11px] text-fg-dim">Could win</span>
+                    <span className="text-sm font-bold tabular text-gold-300">${money(b.amount * mult)}</span>
                   </div>
-                </div>
+                </li>
               );
             })}
-          </div>
+          </ul>
         </div>
       )}
 
-      {/* Mobile Card List (Visible on < 640px) */}
-      <div className="block sm:hidden space-y-2">
-        {pastBets.length === 0 && currentRoundBets.length === 0 ? (
-          <div className="text-center py-6 text-xs text-slate-500">
-            No bets placed yet. Tap BIG or SMALL above to place your first bet!
-          </div>
-        ) : (
-          pastBets.slice(0, 10).map((b) => {
+      {/* History */}
+      {pastBets.length === 0 && activeBets.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-gold-500/30 py-10 text-center">
+          <p className="font-display text-sm font-semibold uppercase tracking-[0.12em] text-gold-300">No bets yet</p>
+          <p className="mt-1 text-sm text-fg-muted">Pick Big or Small, drop a chip and place your first bet.</p>
+        </div>
+      ) : (
+        <ul className="divide-y divide-gold-500/10">
+          {pastBets.slice(0, 15).map((b) => {
             const won = b.status === 'won';
-            const isBig = b.choice === 'BIG';
-
+            const refunded = b.status === 'refunded';
             return (
-              <div
-                key={b.id}
-                className="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl flex items-center justify-between text-xs font-mono"
-              >
-                <div className="flex items-center gap-2.5">
+              <li key={b.id} className="flex min-h-14 items-center gap-3 py-2">
+                <ChoiceBadge choice={b.choice} />
+                <div className="min-w-0 flex-1 leading-tight">
+                  <span className="block text-sm font-medium text-fg">
+                    {b.choice === 'BIG' ? 'Big' : 'Small'} · ${money(b.amount)}
+                  </span>
+                  <span className="font-mono text-xs text-fg-dim">#{b.round_id.slice(0, 8).toUpperCase()}</span>
+                </div>
+                <div className="text-right leading-tight">
                   <span
-                    className={`px-2 py-0.5 rounded font-black text-[11px] ${
-                      isBig
-                        ? 'bg-emerald-950/80 text-emerald-400 border border-emerald-800'
-                        : 'bg-indigo-950/80 text-indigo-400 border border-indigo-800'
+                    className={`block text-sm font-bold tabular ${
+                      won ? 'text-gold-300' : refunded ? 'text-fg-muted' : 'text-loss-400'
                     }`}
                   >
-                    {b.choice}
+                    {won ? `+$${money(b.payout)}` : refunded ? `$${money(b.amount)}` : `−$${money(b.amount)}`}
                   </span>
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">
-                      #{b.round_id.slice(0, 6).toUpperCase()}
-                    </span>
-                    <span className="text-slate-200 font-bold">${b.amount} stake</span>
-                  </div>
+                  <span
+                    className={`font-display text-[10px] font-semibold uppercase tracking-[0.14em] ${
+                      won ? 'text-gold-400' : refunded ? 'text-fg-dim' : 'text-loss-400'
+                    }`}
+                  >
+                    {won ? 'Won' : refunded ? 'Refunded' : 'Lost'}
+                  </span>
                 </div>
-
-                <div className="text-right">
-                  {won ? (
-                    <div>
-                      <span className="text-emerald-400 font-bold block text-sm">
-                        +${b.payout.toFixed(2)}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-bold">
-                        <CheckCircle2 className="w-3 h-3" /> WIN
-                      </span>
-                    </div>
-                  ) : b.status === 'refunded' ? (
-                    <span className="text-amber-400 font-semibold text-xs">REFUNDED</span>
-                  ) : (
-                    <div>
-                      <span className="text-slate-500 block text-sm">$0.00</span>
-                      <span className="inline-flex items-center gap-1 text-[10px] text-rose-400">
-                        <XCircle className="w-3 h-3" /> LOSS
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
+              </li>
             );
-          })
-        )}
-      </div>
-
-      {/* Desktop Table View (Hidden on mobile) */}
-      <div className="hidden sm:block overflow-x-auto">
-        {pastBets.length === 0 && currentRoundBets.length === 0 ? (
-          <div className="text-center py-8 text-xs text-slate-500">
-            No bets placed yet. Choose BIG or SMALL above to place your first prediction!
-          </div>
-        ) : (
-          <table className="w-full text-left text-xs font-mono">
-            <thead>
-              <tr className="border-b border-slate-800 text-slate-500 text-[11px] uppercase tracking-wider">
-                <th className="pb-2">Round</th>
-                <th className="pb-2">Choice</th>
-                <th className="pb-2">Wager</th>
-                <th className="pb-2">Payout</th>
-                <th className="pb-2 text-right">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/50">
-              {pastBets.slice(0, 10).map((b) => {
-                const won = b.status === 'won';
-                const isBig = b.choice === 'BIG';
-
-                return (
-                  <tr key={b.id} className="hover:bg-slate-800/30 transition-colors">
-                    <td className="py-2.5 text-slate-400">
-                      #{b.round_id.slice(0, 8).toUpperCase()}
-                    </td>
-                    <td className="py-2.5">
-                      <span
-                        className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
-                          isBig
-                            ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-800/50'
-                            : 'bg-indigo-950/60 text-indigo-400 border border-indigo-800/50'
-                        }`}
-                      >
-                        {b.choice}
-                      </span>
-                    </td>
-                    <td className="py-2.5 text-slate-300 font-semibold">${b.amount}</td>
-                    <td className="py-2.5">
-                      {won ? (
-                        <span className="text-emerald-400 font-bold">+${b.payout.toFixed(2)}</span>
-                      ) : b.status === 'refunded' ? (
-                        <span className="text-amber-400">Refunded</span>
-                      ) : (
-                        <span className="text-slate-500">$0.00</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 text-right">
-                      {won ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-800/50">
-                          <CheckCircle2 className="w-3 h-3" />
-                          WIN
-                        </span>
-                      ) : b.status === 'refunded' ? (
-                        <span className="text-amber-400 text-[11px]">REFUND</span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-400 bg-rose-950/40 px-2 py-0.5 rounded border border-rose-800/50">
-                          <XCircle className="w-3 h-3" />
-                          LOSS
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
-    </div>
+          })}
+        </ul>
+      )}
+    </section>
   );
 };
