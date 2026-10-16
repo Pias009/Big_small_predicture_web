@@ -10,10 +10,14 @@ export const colorsOf = (digit: number): BallColor[] => {
   return digit % 2 === 1 ? ['green'] : ['red'];
 };
 
-/** Fixed payouts for colour and number bets (stake × multiplier). */
+/**
+ * Payouts (stake × multiplier). Even-money bets (Big, Small, Green, Red) return the stake plus
+ * 94% profit; violet and exact numbers keep their long-shot odds.
+ */
 export const FIXED_ODDS = {
-  GREEN: 2,
-  RED: 2,
+  SIZE: 1.94,
+  GREEN: 1.94,
+  RED: 1.94,
   /** Green/red paid at a reduced rate when the number is also violet (5 or 0). */
   COLOR_ON_VIOLET: 1.5,
   VIOLET: 4.5,
@@ -22,17 +26,14 @@ export const FIXED_ODDS = {
 
 export const isNumberPick = (pick: BetPick): pick is `N${Digit}` => pick.startsWith('N');
 
-/**
- * Payout multiplier for a pick given the drawn digit; 0 when the pick lost.
- * Big/Small pays the round's live pari-mutuel multiplier.
- */
-export const payoutMultiplier = (pick: BetPick, digit: number, sizeMultiplier: number): number => {
+/** Payout multiplier for a pick given the drawn digit; 0 when the pick lost. */
+export const payoutMultiplier = (pick: BetPick, digit: number): number => {
   const colors = colorsOf(digit);
   switch (pick) {
     case 'BIG':
-      return digit >= 5 ? sizeMultiplier : 0;
+      return digit >= 5 ? FIXED_ODDS.SIZE : 0;
     case 'SMALL':
-      return digit <= 4 ? sizeMultiplier : 0;
+      return digit <= 4 ? FIXED_ODDS.SIZE : 0;
     case 'GREEN':
       return colors.includes('green') ? (digit === 5 ? FIXED_ODDS.COLOR_ON_VIOLET : FIXED_ODDS.GREEN) : 0;
     case 'RED':
@@ -61,14 +62,17 @@ export const pickLabel = (pick: BetPick): string => {
   }
 };
 
-const INTERVAL_CODE: Record<IntervalSeconds, string> = { 30: '1005', 60: '1000', 180: '1001', 300: '1002' };
+const INTERVAL_CODE: Record<IntervalSeconds, string> = { 30: '1', 60: '2', 180: '3', 300: '4' };
 
-/** Period number shown to players: date + table code + draw sequence of the day. */
+/** Periods are numbered in Bangladesh time (UTC+6) so every device agrees, whatever its time zone. */
+const BD_OFFSET_MS = 6 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 12-digit period number: YYMMDD + table digit + draw number of the day (e.g. 261016101274). */
 export const periodOf = (round: Pick<Round, 'starts_at' | 'interval_seconds'>): string => {
-  const start = new Date(round.starts_at);
-  const midnight = new Date(start);
-  midnight.setHours(0, 0, 0, 0);
-  const seq = Math.floor((start.getTime() - midnight.getTime()) / (round.interval_seconds * 1000)) + 1;
-  const ymd = `${start.getFullYear()}${String(start.getMonth() + 1).padStart(2, '0')}${String(start.getDate()).padStart(2, '0')}`;
+  const local = Date.parse(round.starts_at) + BD_OFFSET_MS;
+  const d = new Date(local);
+  const seq = Math.floor((local % DAY_MS) / (round.interval_seconds * 1000)) + 1;
+  const ymd = `${String(d.getUTCFullYear()).slice(-2)}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}`;
   return `${ymd}${INTERVAL_CODE[round.interval_seconds]}${String(seq).padStart(5, '0')}`;
 };

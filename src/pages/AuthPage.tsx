@@ -46,7 +46,7 @@ const Field: React.FC<{ icon: React.ReactNode; label: string; htmlFor: string; e
 );
 
 const inputCls =
-  'h-[52px] w-full rounded-2xl border-2 border-transparent bg-card px-4 text-base text-ink shadow-sm outline-none transition-colors placeholder:text-ink-mute/70 focus:border-brand-400';
+  'h-12 w-full rounded-2xl border-2 border-transparent bg-card px-4 text-base text-ink shadow-sm outline-none transition-colors placeholder:text-ink-mute/70 focus:border-brand-400';
 
 export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, onAuthed, onForgot }) => {
   const remembered = getRememberedIdentifier();
@@ -94,7 +94,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
       <div className="brand-bar relative overflow-hidden px-5 pb-7 pt-2 text-white">
         <span className="absolute -right-10 -top-12 h-40 w-40 rounded-full bg-white/15" />
         <span className="absolute right-16 top-16 h-16 w-16 rounded-full bg-white/10" />
-        <h1 className="relative font-display text-[26px] font-black [text-shadow:0_2px_0_rgb(60_0_80/0.35)]">
+        <h1 className="relative font-display text-2xl font-black [text-shadow:0_2px_0_rgb(60_0_80/0.35)]">
           {isRegister ? 'Register' : 'Log in'}
         </h1>
         <p className="relative mt-1 text-sm font-medium text-white/95 [text-shadow:0_1px_0_rgb(60_0_80/0.35)]">
@@ -261,7 +261,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
           <button
             type="submit"
             disabled={busy}
-            className="btn-brand shine h-[52px] w-full rounded-full font-display text-lg font-extrabold tracking-wide transition-transform active:scale-[0.98] disabled:opacity-60"
+            className="btn-brand shine h-12 w-full rounded-full font-display text-lg font-extrabold tracking-wide transition-transform active:scale-[0.98] disabled:opacity-60"
           >
             {busy ? 'Please wait…' : isRegister ? 'Register' : 'Log in'}
           </button>
@@ -271,7 +271,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
               setErrors({});
               onSwitchMode(isRegister ? 'login' : 'register');
             }}
-            className="h-[52px] w-full rounded-full border-2 border-brand-400 font-display text-lg font-extrabold tracking-wide text-brand-600 transition-colors hover:bg-brand-50"
+            className="h-12 w-full rounded-full border-2 border-brand-400 font-display text-lg font-extrabold tracking-wide text-brand-600 transition-colors hover:bg-brand-50"
           >
             {isRegister ? 'I have an account · Log in' : 'Register'}
           </button>

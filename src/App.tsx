@@ -23,7 +23,8 @@ import { payoutMultiplier, periodOf, pickLabel } from './engine/wingo';
 import { getAccount, getSession, logout, type Session } from './auth/auth';
 import { soundEffects } from './utils/audio';
 import { BottomNav, type NavTab } from './ui/BottomNav';
-import { DepositSheet, InfoSheet, ResultDialog, SoonSheet, Toast, type ResultData } from './ui/Dialogs';
+import { DepositSheet, InfoSheet, SoonSheet, Toast } from './ui/Dialogs';
+import { ResultDialog, type ResultData } from './ui/ResultDialog';
 import type { GameTile } from './ui/catalog';
 import { money } from './ui/format';
 import { HomePage } from './pages/HomePage';
@@ -269,7 +270,7 @@ export default function App() {
         setUserBets((prev) =>
           prev.map((b) => {
             if (b.round_id !== res.roundId || b.status !== 'pending') return b;
-            const payout = Number((b.amount * payoutMultiplier(b.choice, res.winningDigit, res.multiplier)).toFixed(2));
+            const payout = Number((b.amount * payoutMultiplier(b.choice, res.winningDigit)).toFixed(2));
             return { ...b, status: payout > 0 ? 'won' : 'lost', payout };
           })
         );

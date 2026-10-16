@@ -1,13 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Bell, BellRing, CheckCircle2, AlertCircle, Info, PartyPopper, X } from 'lucide-react';
-import type { BetPick, IntervalSeconds } from '../types/game';
+import { Bell, BellRing, CheckCircle2, AlertCircle, Info } from 'lucide-react';
 import { Sheet } from './Sheet';
-import { Ball } from './Ball';
 import { GameArt } from './GameArt';
 import type { GameTile } from './catalog';
-import { money, CURRENCY, INTERVAL_NAMES } from './format';
-import { colorsOf, pickLabel } from '../engine/wingo';
+import { money, CURRENCY } from './format';
 
 /* ------------------------------------------------------------------ deposit */
 
@@ -154,99 +151,6 @@ export const SoonSheet: React.FC<{
         </div>
       )}
     </Sheet>
-  );
-};
-
-/* ------------------------------------------------------------------ round result */
-
-export interface ResultData {
-  key: string;
-  outcome: 'won' | 'lost';
-  digit: number;
-  period: string;
-  interval: IntervalSeconds;
-  amount: number;
-  pick: BetPick;
-}
-
-/** WinGo-style result card shown after a round you played; closes itself after 3s. */
-export const ResultDialog: React.FC<{ data: ResultData | null; onClose: () => void }> = ({ data, onClose }) => {
-  const [left, setLeft] = useState(3);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-
-  useEffect(() => {
-    if (!data) return;
-    setLeft(3);
-    const tick = setInterval(() => setLeft((s) => s - 1), 1000);
-    const done = setTimeout(() => closeRef.current(), 3000);
-    return () => {
-      clearInterval(tick);
-      clearTimeout(done);
-    };
-  }, [data?.key]);
-
-  const won = data?.outcome === 'won';
-  return (
-    <AnimatePresence>
-      {data && (
-        <motion.div
-          key={data.key}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-6"
-          role="alertdialog"
-          aria-label={won ? 'You won' : 'Round lost'}
-        >
-          <motion.div
-            initial={{ scale: 0.8, y: 20 }}
-            animate={{ scale: 1, y: 0 }}
-            exit={{ scale: 0.9, opacity: 0 }}
-            transition={{ type: 'spring', stiffness: 380, damping: 24 }}
-            onClick={(e) => e.stopPropagation()}
-            className={`relative w-full max-w-[320px] overflow-hidden rounded-[28px] text-center text-white shadow-2xl ${
-              won ? 'bg-[linear-gradient(160deg,#8b3dff_0%,#e0218a_55%,#ff7a00_100%)] shadow-[0_0_60px_-10px_rgb(224_33_138/0.8)]' : 'bg-[linear-gradient(160deg,#3a3270_0%,#241c4f_100%)]'
-            }`}
-          >
-            <span className="absolute -left-10 -top-10 h-32 w-32 rounded-full bg-white/20" />
-            <span className="absolute -right-8 top-16 h-20 w-20 rounded-full bg-white/15" />
-            <div className="relative px-5 pb-5 pt-6">
-              <PartyPopper className={`mx-auto h-12 w-12 ${won ? '' : 'opacity-70'}`} />
-              <p className="mt-1 font-display text-[28px] font-black [text-shadow:0_2px_0_rgb(0_0_0/0.15)]">
-                {won ? 'Congratulations' : 'Sorry'}
-              </p>
-              <div className="mt-2 flex items-center justify-center gap-1.5 whitespace-nowrap text-xs font-semibold">
-                <span>Lottery results</span>
-                <span className="rounded-md bg-white/25 px-2 py-0.5 capitalize">{colorsOf(data.digit).join(' + ')}</span>
-                <Ball digit={data.digit} size={28} />
-                <span className="rounded-md bg-white/25 px-2 py-0.5">{data.digit >= 5 ? 'Big' : 'Small'}</span>
-              </div>
-              <div className="mx-auto mt-4 rounded-2xl bg-black/30 px-4 py-4 text-ink ring-1 ring-white/20">
-                <p className={`font-display text-lg font-black ${won ? 'text-gold-300' : 'text-ink-soft'}`}>{won ? 'Bonus' : 'Lose'}</p>
-                <p className={`font-display text-3xl font-black tabular ${won ? 'text-gold' : 'text-ink'}`}>
-                  {won ? '+' : '-'}
-                  {money(data.amount)}
-                </p>
-                <p className="mt-1 text-xs text-ink-mute">
-                  Period: WinGo {INTERVAL_NAMES[data.interval]} · {data.period}
-                </p>
-                <p className="text-xs text-ink-mute">Your pick: {pickLabel(data.pick)}</p>
-              </div>
-              <p className="mt-3 text-xs font-semibold text-white/90">Closing in {Math.max(left, 0)}s</p>
-            </div>
-            <button
-              onClick={onClose}
-              aria-label="Close"
-              className="absolute right-2 top-2 grid h-10 w-10 place-items-center rounded-full bg-white/20 text-white hover:bg-white/30"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
   );
 };
 

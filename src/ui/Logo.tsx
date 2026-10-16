@@ -22,7 +22,7 @@ export const Logo: React.FC<{ onBrand?: boolean; className?: string }> = ({ onBr
       <path d="M20 10.5 27 29h-4.2l-1.3-3.8h-3l-1.3 3.8H13zm0 6.2-1.6 5h3.2z" fill="#fff" />
     </svg>
     <span
-      className={`font-display text-[26px] font-black italic leading-none tracking-tight ${
+      className={`font-display text-[22px] font-black italic leading-none tracking-tight ${
         onBrand ? 'text-white [text-shadow:0_2px_0_rgb(60_0_80/0.45)]' : 'bg-gradient-to-b from-brand-400 to-brand-600 bg-clip-text text-transparent'
       }`}
     >

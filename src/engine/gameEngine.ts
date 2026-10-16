@@ -18,7 +18,7 @@ import type {
   OddsUpdatePayload,
   StateSyncPayload,
 } from '../types/game.ts';
-import { payoutMultiplier } from './wingo.ts';
+import { FIXED_ODDS, payoutMultiplier } from './wingo.ts';
 
 export const INTERVALS: IntervalSeconds[] = [30, 60, 180, 300];
 
@@ -125,7 +125,7 @@ export class GameEngine {
         const total = bigPool + smallPool;
         const net = total * (1 - this.settings.houseCutPercent / 100);
         const mult = choice === 'BIG' ? net / (bigPool || 1) : net / (smallPool || 1);
-        const winningMult = Math.min(Math.max(Number(mult.toFixed(2)), 1.2), 3.5);
+        const winningMult = FIXED_ODDS.SIZE;
         const houseCut = total * (this.settings.houseCutPercent / 100);
 
         const r: Round = {
@@ -142,8 +142,8 @@ export class GameEngine {
           starts_at: new Date(now - (i + 1) * interval * 1000).toISOString(),
           ends_at: new Date(now - i * interval * 1000).toISOString(),
           remaining_seconds: 0,
-          multiplier_big: Number((net / (bigPool || 1)).toFixed(2)),
-          multiplier_small: Number((net / (smallPool || 1)).toFixed(2)),
+          multiplier_big: FIXED_ODDS.SIZE,
+          multiplier_small: FIXED_ODDS.SIZE,
         };
         list.unshift(r);
         this.allRoundsAudit.push(r);
@@ -153,35 +153,21 @@ export class GameEngine {
   }
 
   /** Pari-mutuel multipliers: net pool / winning side, bounded to [1.05x, 10x]. */
+  /** Big/Small pay a fixed ×1.94: the stake back plus 94% profit. */
   private calculateOdds(interval: IntervalSeconds) {
+    const multBig = FIXED_ODDS.SIZE;
+    const multSmall = FIXED_ODDS.SIZE;
     const round = this.activeRounds.get(interval);
-    if (!round) return { multBig: 1.95, multSmall: 1.95 };
-
-    const houseCut = this.settings.houseCutPercent / 100;
-    const big = round.total_big_pool;
-    const small = round.total_small_pool;
-    const total = big + small;
-
-    if (total === 0) {
-      const baseMult = Number((2 * (1 - houseCut)).toFixed(2));
-      return { multBig: baseMult, multSmall: baseMult };
+    if (round) {
+      round.multiplier_big = multBig;
+      round.multiplier_small = multSmall;
     }
-
-    const netPool = total * (1 - houseCut);
-    let multBig = big > 0 ? netPool / big : 2 * (1 - houseCut);
-    let multSmall = small > 0 ? netPool / small : 2 * (1 - houseCut);
-    multBig = Math.min(Math.max(Number(multBig.toFixed(2)), 1.05), 10.0);
-    multSmall = Math.min(Math.max(Number(multSmall.toFixed(2)), 1.05), 10.0);
-
-    round.multiplier_big = multBig;
-    round.multiplier_small = multSmall;
     return { multBig, multSmall };
   }
 
   private createNewRound(interval: IntervalSeconds): Round {
     const now = new Date();
-    const houseCut = this.settings.houseCutPercent / 100;
-    const baseMult = Number((2 * (1 - houseCut)).toFixed(2));
+    const baseMult = FIXED_ODDS.SIZE;
 
     const round: Round = {
       id: uid(),
@@ -296,8 +282,7 @@ export class GameEngine {
 
     let totalUserPayout = 0;
     for (const bet of roundBets) {
-      const sizeMult = bet.choice === 'BIG' ? multBig : multSmall;
-      const mult = payoutMultiplier(bet.choice, winningDigit, sizeMult);
+      const mult = payoutMultiplier(bet.choice, winningDigit);
       const payout = Number((bet.amount * mult).toFixed(2));
       bet.payout = payout;
       bet.status = payout > 0 ? 'won' : 'lost';

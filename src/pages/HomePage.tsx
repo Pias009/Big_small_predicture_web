@@ -12,7 +12,6 @@ import {
   Lock,
   Ticket,
   Trophy,
-  Tv,
   Volleyball,
   X,
   Zap,
@@ -20,7 +19,7 @@ import {
 import { TopBar, IconButton, NoticeBar } from '../ui/Bars';
 import { Ball } from '../ui/Ball';
 import { GameArt } from '../ui/GameArt';
-import { CASINO, CATEGORIES, INSTANT, JACKPOT, LOTTERY, type Category, type GameTile } from '../ui/catalog';
+import { CATEGORIES, INSTANT, JACKPOT, LOTTERY, type Category, type GameTile } from '../ui/catalog';
 import { clock, money } from '../ui/format';
 import { useInstallPrompt } from '../ui/install';
 
@@ -39,7 +38,6 @@ const CATEGORY_ICON: Record<Category, typeof Ticket> = {
   all: LayoutGrid,
   lottery: Ticket,
   slots: Gamepad2,
-  casino: Tv,
   instant: Zap,
   sports: Volleyball,
 };
@@ -78,7 +76,7 @@ const Banners: React.FC<{ onPlay: () => void; nextDrawSeconds: number; recentDig
             <Ball
               key={i}
               digit={d}
-              size={[64, 48, 40][i]}
+              size={[56, 42, 34][i]}
               className={`absolute drop-shadow-xl ${['right-[10%] top-[14%]', 'right-[36%] top-[46%]', 'right-[4%] top-[58%]'][i]}`}
             />
           ))}
@@ -167,7 +165,7 @@ const Banners: React.FC<{ onPlay: () => void; nextDrawSeconds: number; recentDig
             </span>
             <span className="relative flex h-full max-w-[60%] flex-col justify-center p-4">
               <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-white/85">{s.eyebrow}</span>
-              <span className="mt-1 font-display text-[22px] font-black leading-[1.05] text-white [text-shadow:0_2px_10px_rgb(0_0_0/0.18)]">
+              <span className="mt-1 font-display text-[20px] font-black leading-[1.05] text-white [text-shadow:0_2px_10px_rgb(0_0_0/0.18)]">
                 {s.title}
               </span>
               <span className="mt-1 text-xs leading-snug text-white/90">{s.body}</span>
@@ -226,27 +224,6 @@ const LotteryCard: React.FC<{ tile: GameTile; onClick: () => void; i?: number }>
     )}
     <span className="absolute inset-x-0 bottom-0 p-2 text-center font-display text-[15px] font-black uppercase leading-tight tracking-wide text-white [text-shadow:0_2px_6px_rgb(0_0_0/0.3)]">
       {tile.name}
-    </span>
-  </motion.button>
-);
-
-const WideCard: React.FC<{ tile: GameTile; onClick: () => void; i?: number }> = ({ tile, onClick, i = 0 }) => (
-  <motion.button
-    {...reveal(i)}
-    whileHover={{ y: -4 }}
-    whileTap={{ scale: 0.97 }}
-    onClick={onClick}
-    className="card overflow-hidden text-left"
-  >
-    <span className={`shine relative block aspect-[16/10] ${tile.bg}`}>
-      <GameArt kind={tile.id} />
-      <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/35 px-2 py-0.5 text-[10px] font-bold uppercase text-white backdrop-blur">
-        <Lock className="h-2.5 w-2.5" /> Soon
-      </span>
-    </span>
-    <span className="block px-3 py-2">
-      <span className="block truncate font-display text-sm font-bold text-ink">{tile.name}</span>
-      <span className="block truncate text-xs text-ink-mute">{tile.tagline}</span>
     </span>
   </motion.button>
 );
@@ -314,7 +291,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         <NoticeBar text={notice} onDetail={onNoticeDetail} />
 
         {/* Category tabs */}
-        <nav aria-label="Game categories" className="card grid grid-cols-6 gap-1 p-1.5">
+        <nav aria-label="Game categories" className="card grid grid-cols-5 gap-1 p-1.5">
           {CATEGORIES.map(({ id, label }) => {
             const Icon = CATEGORY_ICON[id];
             const on = category === id;
@@ -395,17 +372,6 @@ export const HomePage: React.FC<HomePageProps> = ({
             >
               Look Super Jackpot
             </button>
-          </section>
-        )}
-
-        {show('casino') && (
-          <section aria-label="Casino">
-            <SectionHead icon={<Tv className="h-4 w-4" />} title="Casino" count={CASINO.length} />
-            <div className="grid grid-cols-2 gap-2.5">
-              {CASINO.map((t, i) => (
-                <WideCard key={t.id} tile={t} i={i} onClick={() => onSoon(t)} />
-              ))}
-            </div>
           </section>
         )}
 

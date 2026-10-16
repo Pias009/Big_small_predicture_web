@@ -102,6 +102,19 @@
     transform: translateX(230%) skewX(-18deg);
   }
 }
+/* Gloss band sweeping across a number ball (SVG user units) */
+@keyframes ball-shine {
+  0%,
+  60% {
+    transform: translateX(-50px) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(150px) skewX(-20deg);
+  }
+}
+.ball-shine {
+  animation: ball-shine 3.6s ease-in-out infinite;
+}
 @keyframes aurora {
   0% {
     transform: translate3d(-6%, -4%, 0) scale(1);
@@ -118,6 +131,8 @@
   html {
     -webkit-tap-highlight-color: transparent;
     color-scheme: dark;
+    /* Compact scale: 15px base, so rem-based sizes run about 6% smaller */
+    font-size: 93.75%;
   }
 
   body {

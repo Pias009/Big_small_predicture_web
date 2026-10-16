@@ -43,7 +43,7 @@ const ClockIcon: React.FC<{ on: boolean }> = ({ on }) => (
 
 const DigitTile: React.FC<{ v: string; cut?: boolean; hot?: boolean }> = ({ v, cut, hot }) => (
   <span
-    className={`relative grid h-10 w-8 place-items-center overflow-hidden rounded-md bg-black/45 font-display text-[26px] font-black leading-none ring-1 transition-colors ${
+    className={`relative grid h-10 w-8 place-items-center overflow-hidden rounded-md bg-black/45 font-display text-[22px] font-black leading-none ring-1 transition-colors ${
       hot ? 'text-gold-300 ring-gold-300/70 [text-shadow:0_0_12px_rgb(255_210_63/0.9)]' : 'text-white ring-white/25 [text-shadow:0_0_10px_rgb(255_255_255/0.6)]'
     }`}
     style={cut ? { clipPath: 'polygon(0 0, 100% 0, 100% 78%, 78% 100%, 0 100%)' } : undefined}
@@ -55,6 +55,32 @@ const DigitTile: React.FC<{ v: string; cut?: boolean; hot?: boolean }> = ({ v, c
     </AnimatePresence>
   </span>
 );
+
+/** Each multiplier chip has its own colour: top, bottom and the darker 3D edge. */
+interface ChipColor {
+  top: string;
+  bottom: string;
+  edge: string;
+  glow: string;
+  darkText?: boolean;
+}
+const MULTIPLIER_CHIPS: Record<number, ChipColor> = {
+  1: { top: '#6dffb6', bottom: '#12b866', edge: '#07703d', glow: '77 255 166', darkText: true },
+  5: { top: '#7af0ff', bottom: '#0fa8d6', edge: '#0a6a8a', glow: '62 230 255' },
+  10: { top: '#8cc4ff', bottom: '#2366f0', edge: '#163f99', glow: '61 139 255' },
+  20: { top: '#d2b3ff', bottom: '#7f33f0', edge: '#4b1a99', glow: '163 92 255' },
+  50: { top: '#ffa3d9', bottom: '#e0218a', edge: '#8c1256', glow: '224 33 138' },
+  100: { top: '#fff09a', bottom: '#f2a000', edge: '#9a5f00', glow: '255 210 63', darkText: true },
+};
+const RANDOM_CHIP: ChipColor = { top: '#ff8fa3', bottom: '#e5193f', edge: '#8f0d26', glow: '255 61 99' };
+
+/** Raised 3D chip; when selected it sits pressed-in with a coloured glow. */
+const chip3d = (c: ChipColor, pressed: boolean): React.CSSProperties => ({
+  background: `linear-gradient(180deg, ${c.top} 0%, ${c.bottom} 100%)`,
+  boxShadow: pressed
+    ? `0 1px 0 ${c.edge}, 0 0 16px -2px rgb(${c.glow} / 0.9), inset 0 1px 0 rgb(255 255 255 / 0.6), inset 0 -2px 0 rgb(0 0 0 / 0.15)`
+    : `0 3px 0 ${c.edge}, 0 5px 8px -4px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.6), inset 0 -2px 0 rgb(0 0 0 / 0.15)`,
+});
 
 export const WinGoPage: React.FC<WinGoPageProps> = ({
   balance,
@@ -179,7 +205,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
         <div className="relative space-y-3 px-3 pt-3">
           <section aria-label="Wallet" className="card px-4 pb-4 pt-4 text-center">
             <div className="flex items-center justify-center gap-2">
-              <AnimatedNumber value={balance} format={(n) => money(n)} className="text-gold font-display text-[30px] font-black tabular" />
+              <AnimatedNumber value={balance} format={(n) => money(n)} className="text-gold font-display text-[26px] font-black tabular" />
               <button onClick={refresh} aria-label="Refresh balance" className="grid h-9 w-9 place-items-center rounded-full text-ink-mute hover:bg-page">
                 <RefreshCw className={`h-5 w-5 ${spinning ? 'animate-spin' : ''}`} />
               </button>
@@ -245,7 +271,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
               <p className="mt-2 text-[13px] font-semibold">WinGo {INTERVAL_NAMES[activeInterval]}</p>
               <div className="mt-1.5 flex gap-1">
                 {history.slice(0, 5).map((r) => (
-                  <Ball key={r.id} digit={r.winning_digit ?? 0} size={27} />
+                  <Ball key={r.id} digit={r.winning_digit ?? 0} size={25} />
                 ))}
               </div>
             </div>
@@ -264,7 +290,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
 
           {/* Bet board */}
           <section aria-label="Place a bet" className="card relative overflow-hidden p-3">
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-3 gap-2 px-1">
               {(
                 [
                   ['GREEN', 'Green', 'from-green-400 to-green-600 text-night shadow-[0_0_22px_-6px_rgb(77_255_166/0.9)]'],
@@ -275,7 +301,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
                 <button
                   key={p}
                   onClick={() => choose(p)}
-                  className={`h-12 rounded-bl-[18px] rounded-tr-[18px] rounded-br-md rounded-tl-md bg-gradient-to-b text-[17px] font-extrabold transition-transform hover:-translate-y-0.5 active:scale-95 ${cls}`}
+                  className={`h-9 rounded-bl-[14px] rounded-tr-[14px] rounded-br-md rounded-tl-md bg-gradient-to-b text-sm font-extrabold transition-transform hover:-translate-y-0.5 active:scale-95 ${cls}`}
                 >
                   {label}
                 </button>
@@ -300,7 +326,8 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
                 >
                   <Ball
                     digit={d}
-                    size={54}
+                    size={48}
+                    shine
                     className={
                       winFlash === d
                         ? 'ring-4 ring-gold-300 shadow-[0_0_24px_6px_rgb(255_210_63/0.7)]'
@@ -313,26 +340,36 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
               ))}
             </div>
 
-            <div className="mt-3 flex items-center gap-1">
-              <button
+            <div className="mt-3 flex items-center gap-1.5">
+              <motion.button
                 onClick={randomPick}
-                className="h-10 shrink-0 rounded-xl border-2 border-red-500 px-2.5 text-sm font-semibold text-red-500 hover:bg-red-500/5"
+                whileTap={{ y: 2 }}
+                style={chip3d(RANDOM_CHIP, false)}
+                className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-extrabold text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.35)]"
               >
                 Random
-              </button>
-              <div className="flex min-w-0 flex-1 gap-1">
-                {MULTIPLIERS.map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => setMultiplier(m)}
-                    aria-pressed={multiplier === m}
-                    className={`h-10 min-w-0 flex-1 rounded-xl text-sm font-semibold transition-colors ${
-                      multiplier === m ? 'bg-gradient-to-b from-green-400 to-green-600 text-night shadow-[0_0_14px_-2px_rgb(77_255_166/0.8)]' : 'bg-page text-ink-mute hover:text-ink'
-                    }`}
-                  >
-                    X{m}
-                  </button>
-                ))}
+              </motion.button>
+              <div className="flex min-w-0 flex-1 gap-1.5">
+                {MULTIPLIERS.map((m) => {
+                  const on = multiplier === m;
+                  const c = MULTIPLIER_CHIPS[m];
+                  return (
+                    <motion.button
+                      key={m}
+                      onClick={() => setMultiplier(m)}
+                      aria-pressed={on}
+                      whileTap={{ y: 2 }}
+                      animate={{ y: on ? 2 : 0, opacity: on ? 1 : 0.75 }}
+                      transition={{ type: 'spring', stiffness: 600, damping: 30 }}
+                      style={chip3d(c, on)}
+                      className={`h-8 min-w-0 flex-1 rounded-lg text-xs font-extrabold ${
+                        c.darkText ? 'text-night' : 'text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.35)]'
+                      } ${on ? 'ring-2 ring-white/90' : ''}`}
+                    >
+                      X{m}
+                    </motion.button>
+                  );
+                })}
               </div>
             </div>
 
@@ -341,13 +378,13 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
                 onClick={() => choose('BIG')}
                 className="flex-1 bg-gradient-to-b from-big-500 to-big-600 text-lg font-extrabold text-white active:brightness-95"
               >
-                Big <span className="text-sm font-semibold opacity-90">×{(round?.multiplier_big ?? 1.9).toFixed(2)}</span>
+                Big <span className="text-sm font-semibold opacity-90">×{FIXED_ODDS.SIZE}</span>
               </button>
               <button
                 onClick={() => choose('SMALL')}
                 className="flex-1 bg-gradient-to-b from-small-500 to-small-600 text-lg font-extrabold text-white active:brightness-95"
               >
-                Small <span className="text-sm font-semibold opacity-90">×{(round?.multiplier_small ?? 1.9).toFixed(2)}</span>
+                Small <span className="text-sm font-semibold opacity-90">×{FIXED_ODDS.SIZE}</span>
               </button>
             </div>
 
@@ -371,7 +408,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
                           animate={{ rotateX: 0, opacity: 1 }}
                           exit={{ rotateX: 90, opacity: 0 }}
                           transition={{ duration: 0.3 }}
-                          className="bg-gradient-to-b from-[#8b3dff] to-[#e0218a] bg-clip-text font-display text-[120px] font-black leading-none text-transparent"
+                          className="bg-gradient-to-b from-[#8b3dff] to-[#e0218a] bg-clip-text font-display text-[100px] font-black leading-none text-transparent"
                         >
                           {c}
                         </motion.span>
@@ -409,7 +446,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
           </p>
           <ul className="space-y-1.5">
             <li>
-              <b className="text-green-600">Green</b> wins on 1, 3, 7, 9 (×{FIXED_ODDS.GREEN}); on 5 it pays ×{FIXED_ODDS.COLOR_ON_VIOLET}.
+              <b className="text-green-400">Green</b> wins on 1, 3, 7, 9 (×{FIXED_ODDS.GREEN}); on 5 it pays ×{FIXED_ODDS.COLOR_ON_VIOLET}.
             </li>
             <li>
               <b className="text-red-400">Red</b> wins on 2, 4, 6, 8 (×{FIXED_ODDS.RED}); on 0 it pays ×{FIXED_ODDS.COLOR_ON_VIOLET}.
@@ -421,8 +458,8 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
               <b className="text-ink">Number</b> wins when it is drawn exactly (×{FIXED_ODDS.NUMBER}).
             </li>
             <li>
-              <b className="text-big-400">Big</b> (5–9) and <b className="text-small-400">Small</b> (0–4) pay the live odds shown on the buttons,
-              set by how much everyone has bet on each side.
+              <b className="text-big-400">Big</b> (5–9) and <b className="text-small-400">Small</b> (0–4) each pay ×{FIXED_ODDS.SIZE}: your stake back plus
+              94% profit.
             </li>
           </ul>
           <p>Total stake = amount × quantity × multiplier. Play responsibly, 18+ only.</p>

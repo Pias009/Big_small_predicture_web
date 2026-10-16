@@ -1,5 +1,5 @@
-/** Currency shown across the app. Change here to switch symbols (e.g. '৳'). */
-export const CURRENCY = '$';
+/** Currency shown across the app: Bangladeshi taka (BDT). */
+export const CURRENCY = '৳';
 
 export const money = (n: number, frac = 2) =>
   `${CURRENCY}${n.toLocaleString(undefined, { minimumFractionDigits: frac, maximumFractionDigits: frac })}`;

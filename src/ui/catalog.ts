@@ -1,6 +1,6 @@
 import type { GameKind } from './GameArt';
 
-export type Category = 'all' | 'lottery' | 'slots' | 'casino' | 'sports' | 'instant';
+export type Category = 'all' | 'lottery' | 'slots' | 'sports' | 'instant';
 
 export interface GameTile {
   id: GameKind;
@@ -29,13 +29,6 @@ export const JACKPOT: (GameTile & { multiplier: string; minBet: number })[] = [
   { id: 'plinko', name: 'Plinko Drop', tagline: 'Watch it bounce', category: 'slots', multiplier: '88X', minBet: 50, bg: 'bg-[linear-gradient(160deg,#7fd8ff_0%,#1f74e0_100%)]' },
 ];
 
-export const CASINO: GameTile[] = [
-  { id: 'roulette', name: 'Roulette', tagline: 'European wheel', category: 'casino', bg: 'bg-[linear-gradient(160deg,#2fbf7a_0%,#0b6b43_100%)]' },
-  { id: 'blackjack', name: 'Blackjack', tagline: 'Beat the dealer to 21', category: 'casino', bg: 'bg-[linear-gradient(160deg,#3fb6c9_0%,#0e5f73_100%)]' },
-  { id: 'baccarat', name: 'Baccarat', tagline: 'Player or banker', category: 'casino', bg: 'bg-[linear-gradient(160deg,#6b8bff_0%,#2a3fb0_100%)]' },
-  { id: 'poker', name: "Texas Hold'em", tagline: 'Best five cards win', category: 'casino', bg: 'bg-[linear-gradient(160deg,#b06bff_0%,#5a1fb0_100%)]' },
-];
-
 export const INSTANT: GameTile[] = [
   { id: 'crash', name: 'Rocket Crash', tagline: 'Cash out in time', category: 'instant', bg: 'bg-[linear-gradient(160deg,#5b6cff_0%,#1c1f6b_100%)]' },
   { id: 'mines', name: 'Gem Mines', tagline: 'Dodge the bombs', category: 'instant', bg: 'bg-[linear-gradient(160deg,#36c9a5_0%,#0d5e52_100%)]' },
@@ -46,7 +39,6 @@ export const CATEGORIES: { id: Category; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'lottery', label: 'Lottery' },
   { id: 'slots', label: 'Slots' },
-  { id: 'casino', label: 'Casino' },
   { id: 'instant', label: 'Instant' },
   { id: 'sports', label: 'Sports' },
 ];

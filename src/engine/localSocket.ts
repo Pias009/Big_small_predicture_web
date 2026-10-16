@@ -1,11 +1,13 @@
 /**
  * In-browser stand-in for the socket.io connection, used when no game server is reachable
  * (for example a static Vercel deployment). It speaks the same events as server.ts, backed by
- * the same GameEngine, so the app cannot tell the difference.
+ * ClockEngine: a board shared by every device (clock-aligned rounds, results from /api/draw),
+ * with this device's players, bets and balances saved locally.
  */
 import { io } from 'socket.io-client';
-import type { User } from '../types/game';
-import { GameEngine, defaultUsers } from './gameEngine';
+import type { Bet, User } from '../types/game';
+import { defaultUsers } from './gameEngine';
+import { ClockEngine } from './clockEngine';
 
 type Handler = (payload?: any) => void;
 
@@ -16,8 +18,12 @@ export interface GameSocket {
   disconnect(): unknown;
 }
 
-const BALANCES_KEY = 'apex_local_balances';
+const USERS_KEY = 'apex_local_users';
+const BETS_KEY = 'apex_local_bets';
 const USER_KEY = 'apex_local_user';
+/** Older builds stored only balances; read once so existing players keep their money. */
+const LEGACY_BALANCES_KEY = 'apex_local_balances';
+const legacyBalance = (id: string): number | undefined => storage.get<Record<string, number>>(LEGACY_BALANCES_KEY, {})[id];
 
 const storage = {
   get<T>(key: string, fallback: T): T {
@@ -39,21 +45,19 @@ const storage = {
 
 // One engine per page, shared by every LocalSocket the app opens, so rounds and balances
 // survive the app's reconnects (it re-subscribes when the interval or user changes).
-let sharedEngine: GameEngine | null = null;
+let sharedEngine: ClockEngine | null = null;
 
 const getEngine = () => {
   if (sharedEngine) return sharedEngine;
-  const saved = storage.get<Record<string, number>>(BALANCES_KEY, {});
-  const users: User[] = defaultUsers().map((u) => (typeof saved[u.id] === 'number' ? { ...u, balance: saved[u.id] } : u));
-  sharedEngine = new GameEngine(users);
+  // Saved players (with balances) first, then the built-in demo accounts
+  const saved = storage.get<User[]>(USERS_KEY, []);
+  const byId = new Map(defaultUsers().map((u) => [u.id, { ...u, balance: legacyBalance(u.id) ?? u.balance }]));
+  saved.forEach((u) => byId.set(u.id, u));
+  const bets = storage.get<Bet[]>(BETS_KEY, []);
+  sharedEngine = new ClockEngine(Array.from(byId.values()), bets, (all) => storage.set(BETS_KEY, all.slice(0, 200)));
   sharedEngine.subscribe((event) => {
-    if (event === 'USER_UPDATED') {
-      const balances: Record<string, number> = {};
-      sharedEngine!.getUsers().forEach((u) => (balances[u.id] = u.balance));
-      storage.set(BALANCES_KEY, balances);
-    }
+    if (event === 'USER_UPDATED') storage.set(USERS_KEY, sharedEngine!.getUsers());
   });
-  sharedEngine.start();
   return sharedEngine;
 };
 
@@ -65,13 +69,19 @@ export class LocalSocket implements GameSocket {
 
   constructor() {
     if (!this.engine.hasUser(this.userId)) this.userId = 'user-1';
-    this.unsubscribe = this.engine.subscribe((event, payload) => this.dispatch(event, payload));
-    // Connect asynchronously, like a real socket
-    setTimeout(() => {
+    this.unsubscribe = this.engine.subscribe((event, payload) =>
+      // The engine reloaded its board (e.g. after the tab slept): send a fresh snapshot
+      event === 'RESYNC' ? this.dispatch('STATE_SYNC', this.engine.getFullState(this.userId)) : this.dispatch(event, payload)
+    );
+    // "Connect" once the shared board has loaded
+    this.engine.ready.then(() => {
+      if (this.closed) return;
       this.dispatch('connect');
       this.dispatch('STATE_SYNC', this.engine.getFullState(this.userId));
-    }, 0);
+    });
   }
+
+  private closed = false;
 
   private dispatch(event: string, payload?: unknown) {
     this.handlers.get(event)?.forEach((h) => h(payload));
@@ -106,8 +116,7 @@ export class LocalSocket implements GameSocket {
         break;
       case 'ENSURE_USER': {
         if (!payload.userId || !payload.username) break;
-        const saved = storage.get<Record<string, number>>(BALANCES_KEY, {});
-        engine.ensureUser(payload.userId, payload.username, saved[payload.userId] ?? 1000);
+        engine.ensureUser(payload.userId, payload.username, legacyBalance(payload.userId) ?? 1000);
         this.userId = payload.userId;
         storage.set(USER_KEY, this.userId);
         this.dispatch('STATE_SYNC', engine.getFullState(this.userId));
@@ -130,6 +139,7 @@ export class LocalSocket implements GameSocket {
   }
 
   disconnect() {
+    this.closed = true;
     this.unsubscribe();
     this.handlers.clear();
     return this;

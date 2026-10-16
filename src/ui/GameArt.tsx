@@ -89,9 +89,9 @@ export const GameArt: React.FC<{ kind: GameKind }> = ({ kind }) => {
     case 'bigsmall':
       return (
         <div className="absolute inset-0">
-          <Ball digit={9} size={56} className="absolute right-[14%] top-[10%] drop-shadow-lg" />
-          <Ball digit={0} size={44} className="absolute right-[34%] top-[38%] drop-shadow-lg" />
-          <Ball digit={4} size={36} className="absolute left-[12%] top-[34%] drop-shadow-lg" />
+          <Ball digit={9} size={48} className="absolute right-[14%] top-[10%] drop-shadow-lg" />
+          <Ball digit={0} size={38} className="absolute right-[34%] top-[38%] drop-shadow-lg" />
+          <Ball digit={4} size={32} className="absolute left-[12%] top-[34%] drop-shadow-lg" />
         </div>
       );
     case 'k3':

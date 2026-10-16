@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import type { BetPick, Choice, IntervalSeconds, GameSettings } from './src/types/game.ts';
 import { GameEngine } from './src/engine/gameEngine.ts';
+import { drawResults, drawSecret, parseDrawQuery } from './api/draw.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +30,13 @@ engine.start();
 app.get('/api/state', (req, res) => {
   const userId = (req.query.userId as string) || 'user-1';
   res.json(engine.getFullState(userId));
+});
+
+// Same shared-result endpoint the Vercel Function provides
+app.get('/api/draw', (req, res) => {
+  const q = parseDrawQuery(req.query.interval, req.query.count);
+  if (!q) return res.status(400).json({ error: 'interval must be 30, 60, 180 or 300' });
+  res.set('Cache-Control', 'no-store').json(drawResults(drawSecret(), q.interval, q.count));
 });
 
 app.post('/api/deposit', (req, res) => {
