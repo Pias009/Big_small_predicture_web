@@ -7,6 +7,7 @@ import type { BetPick, Choice, IntervalSeconds, GameSettings } from './src/types
 import { GameEngine } from './src/engine/gameEngine.ts';
 import { drawResults, drawSecret, parseDrawQuery } from './api/draw.ts';
 import { handleReferral } from './api/referral.ts';
+import { handleLive } from './api/live.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,6 +48,13 @@ app.all('/api/referral', async (req, res) => {
   res.status(r.status).set('Cache-Control', 'no-store').json(r.body);
 });
 
+// Shared live table (bets, pools, players online); same handler as the Vercel Function
+app.all('/api/live', async (req, res) => {
+  const input = req.method === 'GET' ? req.query : req.body;
+  const r = await handleLive(req.method, String(req.query.action || ''), input || {}, req.header('x-admin-key'));
+  res.status(r.status).set('Cache-Control', 'no-store').json(r.body);
+});
+
 app.post('/api/deposit', (req, res) => {
   const { userId, amount } = req.body;
   const user = engine.topUp(userId || 'user-1', Math.max(1, Number(amount) || 1000));
@@ -59,6 +67,8 @@ app.post('/api/deposit', (req, res) => {
 // WebSocket Connection Management
 io.on('connection', (socket) => {
   let boundUserId = 'user-1';
+  engine.setActivePlayers(io.engine.clientsCount);
+  socket.on('disconnect', () => engine.setActivePlayers(io.engine.clientsCount));
 
   socket.emit('STATE_SYNC', engine.getFullState(boundUserId));
 

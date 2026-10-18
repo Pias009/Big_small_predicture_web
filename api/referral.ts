@@ -12,106 +12,15 @@
  *   POST ?action=claim  { userId, secret }   take the unclaimed bonus, once
  *   GET  ?action=admin  header x-admin-key   every member, affiliate and referred sign-up
  *
- * Storage: Upstash Redis when KV_REST_API_URL + KV_REST_API_TOKEN (or UPSTASH_REDIS_REST_URL +
- * UPSTASH_REDIS_REST_TOKEN) are set, which Vercel needs; otherwise data/referrals.json for the
- * Node server. Set ADMIN_KEY to require a key for the admin list.
+ * Storage: see _store.ts (Upstash Redis on Vercel). Set ADMIN_KEY to require a key for the admin list.
  */
 import { createHash, randomInt } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+import { adminProtected, getStore, isAdmin, type KV, type StorageKind } from './_store.js';
 
 /** Credited to the inviter for each friend who signs up with their code. */
 const INVITER_BONUS = Number(process.env.REFERRAL_INVITER_BONUS) || 100;
 /** Credited to a new player who signs up with an invite code. */
 const WELCOME_BONUS = Number(process.env.REFERRAL_WELCOME_BONUS) || 50;
-
-/* ------------------------------------------------------------------ storage */
-
-interface KV {
-  get(key: string): Promise<string | null>;
-  mget(keys: string[]): Promise<(string | null)[]>;
-  setnx(key: string, value: string): Promise<boolean>;
-  rpush(key: string, value: string): Promise<void>;
-  lrange(key: string): Promise<string[]>;
-  incrby(key: string, n: number): Promise<void>;
-  getdel(key: string): Promise<string | null>;
-}
-
-const redisKV = (url: string, token: string): KV => {
-  const cmd = async (...args: (string | number)[]): Promise<any> => {
-    const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(args) });
-    const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: string };
-    if (!res.ok || body.error) throw new Error(body.error || `Redis HTTP ${res.status}`);
-    return body.result;
-  };
-  return {
-    get: (k) => cmd('GET', k),
-    mget: async (ks) => (ks.length ? cmd('MGET', ...ks) : []),
-    setnx: async (k, v) => (await cmd('SET', k, v, 'NX')) === 'OK',
-    rpush: async (k, v) => void (await cmd('RPUSH', k, v)),
-    lrange: (k) => cmd('LRANGE', k, 0, -1),
-    incrby: async (k, n) => void (await cmd('INCRBY', k, n)),
-    getdel: (k) => cmd('GETDEL', k),
-  };
-};
-
-/** In-process store, saved to `file` after every write. Single-threaded, so each call is atomic. */
-const memoryKV = (file?: string): KV => {
-  let data: Record<string, string | string[]> = {};
-  if (file) {
-    try {
-      data = JSON.parse(readFileSync(file, 'utf8'));
-    } catch {
-      /* first run */
-    }
-  }
-  const save = () => {
-    if (!file) return;
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(data));
-  };
-  const str = (k: string) => (typeof data[k] === 'string' ? (data[k] as string) : null);
-  const list = (k: string) => (Array.isArray(data[k]) ? (data[k] as string[]) : []);
-  return {
-    get: async (k) => str(k),
-    mget: async (ks) => ks.map(str),
-    setnx: async (k, v) => {
-      if (k in data) return false;
-      data[k] = v;
-      save();
-      return true;
-    },
-    rpush: async (k, v) => {
-      data[k] = [...list(k), v];
-      save();
-    },
-    lrange: async (k) => list(k),
-    incrby: async (k, n) => {
-      data[k] = String((Number(str(k)) || 0) + n);
-      save();
-    },
-    getdel: async (k) => {
-      const v = str(k);
-      delete data[k];
-      save();
-      return v;
-    },
-  };
-};
-
-type StorageKind = 'redis' | 'file' | 'memory';
-let store: { kv: KV; kind: StorageKind } | null = null;
-
-const getStore = () => {
-  if (store) return store;
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (url && token) store = { kv: redisKV(url, token), kind: 'redis' };
-  // Vercel's filesystem is read-only and per-instance: without Redis nothing survives
-  else if (process.env.VERCEL) store = { kv: memoryKV(), kind: 'memory' };
-  else store = { kv: memoryKV(path.resolve('data/referrals.json')), kind: 'file' };
-  return store;
-};
 
 /* ------------------------------------------------------------------ records */
 
@@ -271,8 +180,7 @@ const join = async (kv: KV, input: Record<string, unknown>): Promise<Result> => 
 };
 
 const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefined): Promise<Result> => {
-  const required = process.env.ADMIN_KEY;
-  if (required && adminKey !== required) return fail(401, 'Admin key required');
+  if (!isAdmin(adminKey)) return fail(401, 'Admin key required');
 
   const ids = await kv.lrange(K.members);
   const members = (await kv.mget(ids.map(K.member))).map((raw) => parse<Member>(raw)).filter((x): x is Member => !!x);
@@ -318,7 +226,7 @@ const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefi
 
   return ok({
     storage: kind,
-    protected: !!required,
+    protected: adminProtected(),
     bonuses: bonuses(),
     totals: {
       members: members.length,

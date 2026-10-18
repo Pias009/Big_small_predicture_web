@@ -11,6 +11,8 @@ import { Sheet } from '../../ui/Sheet';
 import { AnimatedNumber } from '../../ui/AnimatedNumber';
 import { BetSheet, MULTIPLIERS } from './BetSheet';
 import { HistoryTabs, type HistoryTab } from './HistoryTabs';
+import { LiveBets } from './LiveBets';
+import type { LiveBoard } from '../../live/board';
 
 interface WinGoPageProps {
   balance: number;
@@ -20,6 +22,8 @@ interface WinGoPageProps {
   round?: Round;
   history: Round[];
   myBets: Bet[];
+  /** Everyone's bets on this table right now. */
+  live: LiveBoard | null;
   notice: string;
   onSelectInterval: (s: IntervalSeconds) => void;
   onPlaceBet: (pick: BetPick, amount: number) => void;
@@ -90,6 +94,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
   round,
   history,
   myBets,
+  live,
   notice,
   onSelectInterval,
   onPlaceBet,
@@ -133,6 +138,8 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
   const locked = remaining <= 5;
   const mm = String(Math.floor(remaining / 60)).padStart(2, '0');
   const ss = String(remaining % 60).padStart(2, '0');
+
+  const myBetIds = useMemo(() => new Set(myBets.map((b) => b.id)), [myBets]);
 
   const periodFor = useMemo(() => {
     const map = new Map<string, Round>();
@@ -419,6 +426,8 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
               )}
             </AnimatePresence>
           </section>
+
+          <LiveBets board={live} myBetIds={myBetIds} />
 
           <HistoryTabs rounds={history} bets={myBets} periodFor={periodFor} tab={tab} onTab={setTab} />
         </div>

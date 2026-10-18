@@ -23,6 +23,7 @@ import type {
   AdminLiveFeedPayload,
   AdminMode,
 } from '../types/game';
+import { periodOf } from '../engine/wingo';
 
 interface AdminDashboardProps {
   activeInterval: IntervalSeconds;
@@ -120,7 +121,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <h2 className="text-base sm:text-lg font-black text-cyan-300 uppercase tracking-wider">🔥 RUNNING BOARD</h2>
           </div>
           <div className="font-mono text-xs text-slate-400 bg-slate-800 px-2 py-1 rounded">
-            {activeInterval}s • #{currentRound?.id.slice(0, 8).toUpperCase() || '---'}
+            {activeInterval}s • {currentRound ? periodOf(currentRound) : '---'}
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3 sm:gap-4">
@@ -193,7 +194,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
           <div className="my-1.5 sm:my-2">
             <span className="font-mono text-lg sm:text-2xl font-bold text-emerald-400">
-              ${stats.netAdminProfit.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+              {stats.netAdminProfit < 0 ? '-' : ''}${Math.abs(stats.netAdminProfit).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
             </span>
           </div>
           <div className="text-[10px] sm:text-[11px] text-slate-400 font-mono truncate">
@@ -213,7 +214,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </span>
           </div>
           <div className="text-[10px] sm:text-[11px] text-slate-400 font-mono truncate">
-            Live WebSockets
+            Online now
           </div>
         </div>
 
@@ -336,7 +337,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </span>
               {currentRound && (
                 <span className="font-mono text-[10px] text-slate-400">
-                  Round: #{currentRound.id.slice(0, 6).toUpperCase()}
+                  Period: {periodOf(currentRound)}
                 </span>
               )}
             </div>
@@ -535,7 +536,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <table className="w-full text-left text-xs font-mono">
             <thead>
               <tr className="border-b border-slate-800 text-slate-500 text-[10px] sm:text-[11px] uppercase tracking-wider">
-                <th className="pb-2.5">Round ID</th>
+                <th className="pb-2.5">Period</th>
                 <th className="pb-2.5">Interval</th>
                 <th className="pb-2.5">Total Pool</th>
                 <th className="pb-2.5">Outcome</th>
@@ -554,7 +555,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 return (
                   <tr key={r.id} className="hover:bg-slate-800/30 transition-colors">
                     <td className="py-2.5 text-slate-300 font-semibold">
-                      #{r.id.slice(0, 8).toUpperCase()}
+                      {periodOf(r)}
                     </td>
                     <td className="py-2.5 text-slate-400">{r.interval_seconds}s</td>
                     <td className="py-2.5 text-slate-300">${total.toLocaleString()}</td>
@@ -571,8 +572,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </td>
                     <td className="py-2.5 text-slate-400">{r.winning_digit ?? '-'}</td>
                     <td className="py-2.5 text-slate-300">{r.winning_multiplier.toFixed(2)}x</td>
-                    <td className="py-2.5 text-emerald-400 font-bold">
-                      +${r.house_profit.toFixed(2)}
+                    <td className={`py-2.5 font-bold ${r.house_profit < 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                      {r.house_profit < 0 ? '-' : '+'}${Math.abs(r.house_profit).toFixed(2)}
                     </td>
                     <td className="py-2.5 text-right">
                       <span

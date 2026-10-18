@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { MotionConfig } from 'motion/react';
 import { Download, Headset, KeyRound, Megaphone, ArrowUpFromLine } from 'lucide-react';
@@ -19,8 +19,10 @@ import type {
 } from './types/game';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AffiliatePanel } from './components/AffiliatePanel';
-import { connectGame, type GameSocket } from './engine/localSocket';
-import { payoutMultiplier, periodOf, pickLabel } from './engine/wingo';
+import { connectGame, LocalSocket, type GameSocket } from './engine/localSocket';
+import { liveApi, storedAdminKey, type LiveAdminData } from './live/client';
+import { maskName, summarize, type LiveBoard } from './live/board';
+import { FIXED_ODDS, payoutMultiplier, periodOf, pickLabel } from './engine/wingo';
 import { getAccount, getAccountReferral, getSession, logout, maskedContact, updateAccountReferral, type Session } from './auth/auth';
 import { pendingRef, referralApi, ReferralError, type ReferralProfile } from './referral/client';
 import { soundEffects } from './utils/audio';
@@ -45,6 +47,9 @@ const NOTICE =
 
 type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'invite' | 'admin';
 const PROTECTED: Route[] = ['wingo', 'account', 'invite'];
+
+/** How often the live table is refreshed when the game runs without a socket server. */
+const LIVE_POLL_MS = 2500;
 
 const CONFETTI_COLORS = ['#ff4d4f', '#ffc53d', '#52c41a', '#40a9ff', '#9254de', '#ff85c0', '#ff7a45'];
 
@@ -125,7 +130,14 @@ export default function App() {
   const [userBets, setUserBets] = useState<Bet[]>([]);
   const [audit, setAudit] = useState<Round[]>([]);
   const [liveFeed, setLiveFeed] = useState<Record<IntervalSeconds, AdminLiveFeedPayload>>({} as Record<IntervalSeconds, AdminLiveFeedPayload>);
-  const [, setLiveBets] = useState<LiveFeedBet[]>([]);
+  /** Bets broadcast by the Node game server (socket mode), stamped with when they arrived. */
+  const [liveBets, setLiveBets] = useState<(LiveFeedBet & { at: number })[]>([]);
+  /** True when the game runs in the browser on clock-aligned rounds (Vercel): live data comes from /api/live. */
+  const [clockMode, setClockMode] = useState(false);
+  const clockModeRef = useRef(false);
+  const [polledBoard, setPolledBoard] = useState<LiveBoard | null>(null);
+  const [liveAdmin, setLiveAdmin] = useState<LiveAdminData | null>(null);
+  const pollNow = useRef<() => void>(() => {});
 
   // Sheets and overlays
   const [note, setNote] = useState<Note | null>(null);
@@ -188,6 +200,8 @@ export default function App() {
       }
       active = socket;
       socketRef.current = socket;
+      clockModeRef.current = socket instanceof LocalSocket;
+      setClockMode(clockModeRef.current);
 
       socket.on('connect', () => {
         setConnected(true);
@@ -222,6 +236,7 @@ export default function App() {
       });
 
       socket.on('NEW_ROUND', (r: Round) => {
+        setLiveBets((prev) => prev.filter((b) => b.intervalSeconds !== r.interval_seconds));
         setRounds((prev) => ({ ...prev, [r.interval_seconds]: r }));
         setTimers((prev) => ({ ...prev, [r.interval_seconds]: r.remaining_seconds }));
       });
@@ -243,12 +258,28 @@ export default function App() {
       socket.on('USER_UPDATED', (u: User) => {
         if (u.id === sessionRef.current?.userId) setCurrentUser(u);
       });
-      socket.on('LIVE_PEER_BET', (b: LiveFeedBet) => setLiveBets((prev) => [b, ...prev.slice(0, 25)]));
+      socket.on('LIVE_PEER_BET', (b: LiveFeedBet) => setLiveBets((prev) => [{ ...b, at: Date.now() }, ...prev.slice(0, 99)]));
 
       socket.on('BET_CONFIRMED', (d: { bet: Bet; updatedBalance: number }) => {
         setUserBets((prev) => [d.bet, ...prev]);
         setCurrentUser((u) => (u ? { ...u, balance: d.updatedBalance } : u));
         notify('success', `Bet placed: ${money(d.bet.amount)} on ${pickLabel(d.bet.choice)}`);
+        // Share the bet on the live table (in socket mode the server already broadcast it)
+        const s = sessionRef.current;
+        if (clockModeRef.current && s) {
+          liveApi
+            .bet({
+              id: d.bet.id,
+              userId: s.userId,
+              username: s.username,
+              interval: Number(d.bet.round_id.split('-')[0]) as IntervalSeconds,
+              roundId: d.bet.round_id,
+              choice: d.bet.choice,
+              amount: d.bet.amount,
+            })
+            .then(() => pollNow.current())
+            .catch(() => {});
+        }
       });
 
       socket.on('BET_ERROR', (d: { message: string }) => {
@@ -328,6 +359,123 @@ export default function App() {
       setUserBets([]);
     }
   }, [session, bindAccount]);
+
+  /* ---------------- live table */
+  // Clock mode: poll /api/live while the game or admin page is open and visible
+  const watching = route === 'wingo' || route === 'admin';
+  useEffect(() => {
+    if (!clockMode || !watching) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // One request at a time: a refresh asked for mid-request runs right after it instead
+    let inflight = false;
+    let again = false;
+    const run = async () => {
+      if (inflight) {
+        again = true;
+        return;
+      }
+      inflight = true;
+      clearTimeout(timer);
+      if (document.visibilityState === 'visible') {
+        try {
+          if (route === 'admin') {
+            const data = await liveApi.admin(activeInterval, storedAdminKey());
+            if (!stopped) {
+              setLiveAdmin(data);
+              setPolledBoard(data.board);
+            }
+          } else {
+            const board = await liveApi.board(activeInterval, sessionRef.current?.userId);
+            if (!stopped) setPolledBoard(board);
+          }
+        } catch {
+          /* keep the last board; try again next tick */
+        }
+      }
+      inflight = false;
+      if (stopped) return;
+      if (again) {
+        again = false;
+        run();
+      } else timer = setTimeout(run, LIVE_POLL_MS);
+    };
+    pollNow.current = run;
+    setPolledBoard((b) => (b?.interval === activeInterval ? b : null));
+    run();
+    const onVisible = () => document.visibilityState === 'visible' && run();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      pollNow.current = () => {};
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [clockMode, watching, route, activeInterval]);
+
+  // Socket mode: build the same board from the server's live bet broadcasts
+  const socketBoard = useMemo<LiveBoard | null>(() => {
+    if (clockMode) return null;
+    const mine = liveBets.filter((b) => b.intervalSeconds === activeInterval);
+    return {
+      interval: activeInterval,
+      roundId: rounds[activeInterval]?.id ?? '',
+      online: stats.activePlayers,
+      bets: mine.map((b) => ({ id: b.id, name: maskName(b.username), choice: b.choice, amount: b.amount, at: b.at })),
+      totals: summarize(mine.map((b) => ({ userId: b.username, choice: b.choice, amount: b.amount }))),
+      last: null,
+    };
+  }, [clockMode, liveBets, activeInterval, rounds, stats.activePlayers]);
+
+  const liveBoard = clockMode ? (polledBoard?.interval === activeInterval ? polledBoard : null) : socketBoard;
+
+  // Clock mode has no game server, so the admin figures come from the shared live table
+  const adminView = useMemo(() => {
+    const round = rounds[activeInterval];
+    if (!clockMode || !liveAdmin || liveAdmin.board.interval !== activeInterval) {
+      return { round, stats, feed: liveFeed[activeInterval], audit };
+    }
+    const { board, liability } = liveAdmin;
+    const lowerRisk: Choice = liability.liabilityBig <= liability.liabilitySmall ? 'BIG' : 'SMALL';
+    return {
+      round: round && { ...round, total_big_pool: board.totals.big, total_small_pool: board.totals.small },
+      stats: {
+        totalVolume: liveAdmin.stats.totalVolume,
+        netAdminProfit: liveAdmin.stats.netProfit,
+        activePlayers: board.online,
+        currentOpenLiability: Math.max(liability.liabilityBig, liability.liabilitySmall),
+      },
+      feed: {
+        intervalSeconds: activeInterval,
+        currentRoundPool: liability.pool,
+        liabilityBig: liability.liabilityBig,
+        liabilitySmall: liability.liabilitySmall,
+        projectedAdminProfitIfBig: liability.projectedIfBig,
+        projectedAdminProfitIfSmall: liability.projectedIfSmall,
+        autoSelectedWinner: lowerRisk,
+      },
+      audit: liveAdmin.audit.map(
+        (r): Round => ({
+          id: r.roundId,
+          interval_seconds: r.interval,
+          status: 'settled',
+          // The ledger shows big + small as the round's pool, so colour and number stakes go on the small side
+          total_big_pool: r.big,
+          total_small_pool: Math.round((r.pool - r.big) * 100) / 100,
+          winning_choice: r.digit >= 5 ? 'BIG' : 'SMALL',
+          winning_digit: r.digit,
+          winning_multiplier: FIXED_ODDS.SIZE,
+          house_profit: r.profit,
+          settled_by: 'algorithm',
+          starts_at: new Date(r.startMs).toISOString(),
+          ends_at: new Date(r.startMs + r.interval * 1000).toISOString(),
+          remaining_seconds: 0,
+          multiplier_big: FIXED_ODDS.SIZE,
+          multiplier_small: FIXED_ODDS.SIZE,
+        })
+      ),
+    };
+  }, [clockMode, liveAdmin, rounds, activeInterval, stats, liveFeed, audit]);
 
   /* ---------------- referrals */
   // Register this account with the referral service (once), then move any bonus waiting there
@@ -458,13 +606,20 @@ export default function App() {
           </div>
         </div>
         <div className="mx-auto max-w-6xl">
+          {clockMode && (
+            <p className="mb-4 rounded-xl border border-sky-500/30 bg-sky-950/40 p-3 text-sm text-sky-200">
+              Live figures come from every player's bets on the shared table. Results are drawn by the server for everyone, so Force win,
+              Pause and Settle now only work when the Node game server is running.
+              {liveAdmin?.storage === 'memory' && ' Live data is not being saved: connect Upstash Redis to this Vercel project.'}
+            </p>
+          )}
           <AdminDashboard
             activeInterval={activeInterval}
-            currentRound={rounds[activeInterval]}
+            currentRound={adminView.round}
             settings={settings}
-            stats={stats}
-            liveFeed={liveFeed[activeInterval]}
-            roundsAudit={audit}
+            stats={adminView.stats}
+            liveFeed={adminView.feed}
+            roundsAudit={adminView.audit}
             onForceOutcome={(c: Choice | null) => socketRef.current?.emit('ADMIN_FORCE_OUTCOME', { intervalSeconds: activeInterval, forcedChoice: c })}
             onUpdateSettings={(s) => socketRef.current?.emit('ADMIN_UPDATE_SETTINGS', { ...s, activeInterval })}
             onTogglePause={() => socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval })}
@@ -523,6 +678,7 @@ export default function App() {
           round={rounds[activeInterval]}
           history={history[activeInterval] || []}
           myBets={userBets}
+          live={liveBoard}
           notice={NOTICE}
           onSelectInterval={(s) => {
             soundEffects.click();

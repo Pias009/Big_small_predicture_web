@@ -3,15 +3,7 @@ import { AlertTriangle, Gift, KeyRound, RefreshCw, Search, UserPlus, Users } fro
 import { referralApi, ReferralError, type ReferralAdminData } from '../referral/client';
 import { money } from '../ui/format';
 
-const KEY_STORAGE = 'apex_admin_key';
-
-const readKey = () => {
-  try {
-    return localStorage.getItem(KEY_STORAGE) || '';
-  } catch {
-    return '';
-  }
-};
+import { ADMIN_KEY_STORAGE as KEY_STORAGE, storedAdminKey as readKey } from '../live/client';
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 

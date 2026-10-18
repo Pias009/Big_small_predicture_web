@@ -61,12 +61,13 @@ export class GameEngine {
     adminMode: 'MAX_PROFIT',
     manualOverrideChoice: { 30: null, 60: null, 180: null, 300: null },
     isPaused: { 30: false, 60: false, 180: false, 300: false },
-    marketBotsEnabled: true,
+    // Off by default so pools and the live feed only show real players' bets
+    marketBotsEnabled: false,
   };
   private readonly stats: PlatformStats = {
-    totalVolume: 84520.0,
-    netAdminProfit: 7120.5,
-    activePlayers: 42,
+    totalVolume: 0,
+    netAdminProfit: 0,
+    activePlayers: 0,
     currentOpenLiability: 0.0,
   };
   private readonly activeRounds = new Map<IntervalSeconds, Round>();
@@ -99,6 +100,11 @@ export class GameEngine {
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  /** Connected clients, reported by the socket server. */
+  setActivePlayers(n: number) {
+    this.stats.activePlayers = n;
   }
 
   hasUser(id: string) {
@@ -421,7 +427,7 @@ export class GameEngine {
       currentUser,
       usersList: this.getUsers(),
       settings: this.settings,
-      stats: { ...this.stats, activePlayers: Math.floor(35 + Math.random() * 20) },
+      stats: { ...this.stats },
       rounds,
       recentHistory,
       userBets: this.betsLedger.filter((b) => b.user_id === currentUser.id).slice(0, 30),
