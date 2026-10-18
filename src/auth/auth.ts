@@ -19,6 +19,19 @@ export interface Account {
   passwordHash: string;
   createdAt: string;
   lastLoginAt?: string;
+  referral?: AccountReferral;
+}
+
+/** This account's link to the shared referral service (api/referral.ts). */
+export interface AccountReferral {
+  /** Proves to the service that requests for this account come from its owner. */
+  secret: string;
+  /** Invite code used at sign-up, sent with the first join. */
+  invitedWith?: string;
+  /** Set once the service has registered the account. */
+  joined?: boolean;
+  /** This account's own invite code. */
+  code?: string;
 }
 
 export interface Session {
@@ -138,6 +151,7 @@ export const register = async (input: {
   phone: string;
   email: string;
   password: string;
+  inviteCode?: string;
 }): Promise<AuthResult> => {
   const idErr = input.method === 'phone' ? validate.phone(input.phone) : validate.email(input.email);
   if (idErr) return { ok: false, field: input.method, message: idErr };
@@ -160,6 +174,7 @@ export const register = async (input: {
     passwordHash: await hashPassword(input.password, salt),
     createdAt: new Date().toISOString(),
     lastLoginAt: new Date().toISOString(),
+    referral: { secret: toHex(randomBytes(24)), invitedWith: input.inviteCode?.trim().toUpperCase() || undefined },
   };
   writeAccounts([...readAccounts(), account]);
   safe.set(local, LAST_ID_KEY, JSON.stringify({ method: input.method, countryCode: input.countryCode, value: input.method === 'phone' ? input.phone : identifier }));
@@ -207,6 +222,24 @@ export const getSession = (): Session | null => {
 };
 
 export const getAccount = (userId: string) => readAccounts().find((a) => a.id === userId) ?? null;
+
+/** The account's referral link, created on first use for accounts made before referrals existed. */
+export const getAccountReferral = (userId: string): AccountReferral | null => {
+  const account = getAccount(userId);
+  if (!account) return null;
+  if (!account.referral) updateAccountReferral(userId, { secret: toHex(randomBytes(24)) });
+  return getAccount(userId)?.referral ?? null;
+};
+
+export const updateAccountReferral = (userId: string, patch: Partial<AccountReferral>) =>
+  writeAccounts(readAccounts().map((a) => (a.id === userId ? { ...a, referral: { ...a.referral, ...patch } as AccountReferral } : a)));
+
+/** Phone or email with the middle hidden, e.g. +88016****454 or ab***@gmail.com. */
+export const maskedContact = (account: Account) => {
+  if (account.phone) return account.phone.length > 7 ? `${account.phone.slice(0, 6)}****${account.phone.slice(-3)}` : account.phone;
+  const [name, domain] = (account.email ?? '').split('@');
+  return name ? `${name.slice(0, 2)}***@${domain}` : '';
+};
 
 export const logout = () => {
   safe.remove(local, SESSION_KEY);

@@ -161,11 +161,12 @@ export const Toast: React.FC<{ note: { type: 'success' | 'error' | 'info'; messa
     {note && (
       <motion.div
         key={note.message}
-        initial={{ opacity: 0, y: -12 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -12 }}
+        initial={{ opacity: 0, scale: 0.9 }}
+        animate={{ opacity: 1, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.9 }}
+        transition={{ type: 'spring', stiffness: 500, damping: 32 }}
         role="status"
-        className="pointer-events-none fixed inset-x-0 top-16 z-[60] mx-auto flex max-w-[480px] justify-center px-4"
+        className="pointer-events-none fixed inset-0 z-[60] mx-auto flex max-w-[480px] items-center justify-center px-4"
       >
         <div
           className={`flex items-center gap-2 rounded-2xl px-4 py-3 text-sm font-semibold text-white shadow-lg ${

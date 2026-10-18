@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import type { BetPick, Choice, IntervalSeconds, GameSettings } from './src/types/game.ts';
 import { GameEngine } from './src/engine/gameEngine.ts';
 import { drawResults, drawSecret, parseDrawQuery } from './api/draw.ts';
+import { handleReferral } from './api/referral.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,6 +38,13 @@ app.get('/api/draw', (req, res) => {
   const q = parseDrawQuery(req.query.interval, req.query.count);
   if (!q) return res.status(400).json({ error: 'interval must be 30, 60, 180 or 300' });
   res.set('Cache-Control', 'no-store').json(drawResults(drawSecret(), q.interval, q.count));
+});
+
+// Invite codes and referral bonuses; same handler as the Vercel Function
+app.all('/api/referral', async (req, res) => {
+  const input = req.method === 'GET' ? req.query : req.body;
+  const r = await handleReferral(req.method, String(req.query.action || ''), input || {}, req.header('x-admin-key'));
+  res.status(r.status).set('Cache-Control', 'no-store').json(r.body);
 });
 
 app.post('/api/deposit', (req, res) => {

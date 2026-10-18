@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronRight, Copy, Gamepad2, Headset, History, LogOut, RefreshCw, ShieldCheck, Wallet, ArrowDownToLine, ArrowUpFromLine, Volume2, VolumeX } from 'lucide-react';
+import { ChevronRight, Copy, Gamepad2, UserPlus, Headset, History, LogOut, RefreshCw, ShieldCheck, Wallet, ArrowDownToLine, ArrowUpFromLine, Volume2, VolumeX } from 'lucide-react';
 import type { Bet } from '../types/game';
 import type { Account } from '../auth/auth';
 import { money } from '../ui/format';
@@ -18,6 +18,9 @@ interface AccountPageProps {
   onSupport: () => void;
   onLogout: () => void;
   onCopied: () => void;
+  onInvite: () => void;
+  /** Short status for the invite row, e.g. "3 joined". */
+  inviteHint?: string;
 }
 
 export const AccountPage: React.FC<AccountPageProps> = ({
@@ -32,6 +35,8 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   onSupport,
   onLogout,
   onCopied,
+  onInvite,
+  inviteHint,
 }) => {
   const [muted, setMuted] = useState(() => soundManager.getMuted());
   const uid = account.id.replace('acct-', '').slice(0, 8).toUpperCase();
@@ -51,6 +56,7 @@ export const AccountPage: React.FC<AccountPageProps> = ({
   const rows: { icon: React.ReactNode; label: string; hint?: string; onClick: () => void }[] = [
     { icon: <Gamepad2 className="h-5 w-5" />, label: 'Play WinGo', hint: 'Live now', onClick: onPlay },
     { icon: <History className="h-5 w-5" />, label: 'Bet history', hint: `${bets.length} bets`, onClick: onBetHistory },
+    { icon: <UserPlus className="h-5 w-5" />, label: 'Invite friends', hint: inviteHint ?? 'Earn bonus', onClick: onInvite },
     { icon: <Headset className="h-5 w-5" />, label: 'Customer service', onClick: onSupport },
     {
       icon: muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />,

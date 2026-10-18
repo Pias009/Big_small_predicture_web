@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Referral store for the Node server
+data/

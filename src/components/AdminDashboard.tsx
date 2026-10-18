@@ -112,20 +112,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </div>
 
+      {/* RUNNING BOARD SECTION - Current Active Round */}
+      <div className="bg-gradient-to-r from-slate-900 via-slate-950 to-slate-900 border-2 border-cyan-500/40 rounded-2xl p-4 sm:p-5 shadow-xl shadow-cyan-950/30">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <span className="w-3 h-3 rounded-full bg-cyan-400 animate-pulse"></span>
+            <h2 className="text-base sm:text-lg font-black text-cyan-300 uppercase tracking-wider">🔥 RUNNING BOARD</h2>
+          </div>
+          <div className="font-mono text-xs text-slate-400 bg-slate-800 px-2 py-1 rounded">
+            {activeInterval}s • #{currentRound?.id.slice(0, 8).toUpperCase() || '---'}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:gap-4">
+          <div className="relative p-4 sm:p-6 bg-gradient-to-br from-emerald-500/30 to-emerald-700/10 border-3 border-emerald-400 rounded-2xl overflow-hidden">
+            <div className="absolute top-2 right-2 text-emerald-400 text-xs font-black opacity-40">BIG</div>
+            <div className="text-emerald-300 text-xs sm:text-sm font-bold uppercase tracking-widest mb-1">5 - 9</div>
+            <div className="font-mono text-3xl sm:text-5xl font-black text-white tracking-tight drop-shadow-2xl">
+              ${(currentRound?.total_big_pool ?? 0).toLocaleString()}
+            </div>
+            <div className="text-emerald-200 text-xs mt-2 font-mono">Pool • {currentRound?.multiplier_big.toFixed(2)}x</div>
+            <div className="text-rose-400 text-xs mt-1 font-mono">Liability: ${liabilityBig.toFixed(0)}</div>
+          </div>
+          <div className="relative p-4 sm:p-6 bg-gradient-to-br from-indigo-500/30 to-indigo-700/10 border-3 border-indigo-400 rounded-2xl overflow-hidden">
+            <div className="absolute top-2 right-2 text-indigo-400 text-xs font-black opacity-40">SMALL</div>
+            <div className="text-indigo-300 text-xs sm:text-sm font-bold uppercase tracking-widest mb-1">0 - 4</div>
+            <div className="font-mono text-3xl sm:text-5xl font-black text-white tracking-tight drop-shadow-2xl">
+              ${(currentRound?.total_small_pool ?? 0).toLocaleString()}
+            </div>
+            <div className="text-indigo-200 text-xs mt-2 font-mono">Pool • {currentRound?.multiplier_small.toFixed(2)}x</div>
+            <div className="text-rose-400 text-xs mt-1 font-mono">Liability: ${liabilitySmall.toFixed(0)}</div>
+          </div>
+        </div>
+        <div className="mt-3 flex items-center justify-between text-sm font-mono">
+          <span className="text-slate-400">Total Pool:</span>
+          <span className="text-cyan-300 font-black text-lg">${currentPool.toLocaleString()}</span>
+        </div>
+      </div>
+
       {/* Emergency Active Override Banner (High visibility if set) */}
       {forcedChoice && (
-        <div className="p-3 bg-rose-950/80 border border-rose-500/80 rounded-xl flex items-center justify-between text-xs text-rose-200 animate-pulse shadow-lg">
+        <div className="p-3 bg-rose-950/90 border-2 border-rose-500 rounded-xl flex items-center justify-between text-xs text-rose-200 animate-pulse shadow-xl shadow-rose-950/50">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span className="font-bold">
-              EMERGENCY OVERRIDE ENGAGED: Next round will unconditionally settle as {forcedChoice} (Admin Controlled)
+            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
+            <span className="font-black text-sm">
+              🚨 FORCED WIN ACTIVE: RUNNING BOARD WILL WIN AS <span className="text-white text-base">{forcedChoice}</span> (ADMIN OVERRIDE)
             </span>
           </div>
           <button
             onClick={() => onForceOutcome(null)}
-            className="text-[11px] font-mono underline hover:text-white cursor-pointer ml-2"
+            className="text-xs font-mono underline hover:text-white cursor-pointer ml-3 bg-rose-800 px-3 py-1.5 rounded-lg font-bold"
           >
-            Cancel Override
+            CANCEL FORCE WIN
           </button>
         </div>
       )}
@@ -213,33 +250,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </span>
           </div>
 
-          {/* Big Pool Sum vs Small Pool Sum */}
+          {/* Running Board - Current Round Pools */}
           <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-            {/* big_pool_sum */}
-            <div className="p-3 sm:p-4 bg-emerald-950/20 border border-emerald-900/40 rounded-xl space-y-1.5 sm:space-y-2">
-              <div className="flex items-center justify-between text-[11px] sm:text-xs text-emerald-400 font-semibold">
-                <span>BIG Pool</span>
-                <span className="font-mono text-slate-400">{currentRound?.multiplier_big.toFixed(2)}x</span>
+            {/* BIG Pool - Running Board */}
+            <div className="p-3 sm:p-5 bg-gradient-to-br from-emerald-950/40 to-emerald-900/20 border-2 border-emerald-500/40 rounded-2xl space-y-1.5 sm:space-y-3 shadow-lg shadow-emerald-950/30">
+              <div className="flex items-center justify-between text-[11px] sm:text-sm text-emerald-400 font-bold uppercase tracking-wider">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                  BIG (5-9)
+                </span>
+                <span className="font-mono text-slate-300">{currentRound?.multiplier_big.toFixed(2)}x</span>
               </div>
-              <div className="font-mono text-xl sm:text-2xl font-bold text-emerald-300">
+              <div className="font-mono text-2xl sm:text-4xl font-black text-white tracking-tight">
                 ${(currentRound?.total_big_pool ?? 0).toLocaleString()}
               </div>
-              <div className="text-[10px] sm:text-[11px] font-mono text-slate-400">
-                Liability: <span className="text-rose-400">${liabilityBig.toFixed(0)}</span>
+              <div className="text-[10px] sm:text-xs font-mono text-emerald-200/80 flex items-center justify-between">
+                <span>Pool Amount</span>
+                <span className="text-rose-400">Liab: ${liabilityBig.toFixed(0)}</span>
               </div>
             </div>
 
-            {/* small_pool_sum */}
-            <div className="p-3 sm:p-4 bg-indigo-950/20 border border-indigo-900/40 rounded-xl space-y-1.5 sm:space-y-2">
-              <div className="flex items-center justify-between text-[11px] sm:text-xs text-indigo-400 font-semibold">
-                <span>SMALL Pool</span>
-                <span className="font-mono text-slate-400">{currentRound?.multiplier_small.toFixed(2)}x</span>
+            {/* SMALL Pool - Running Board */}
+            <div className="p-3 sm:p-5 bg-gradient-to-br from-indigo-950/40 to-indigo-900/20 border-2 border-indigo-500/40 rounded-2xl space-y-1.5 sm:space-y-3 shadow-lg shadow-indigo-950/30">
+              <div className="flex items-center justify-between text-[11px] sm:text-sm text-indigo-400 font-bold uppercase tracking-wider">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-indigo-400 animate-pulse"></span>
+                  SMALL (0-4)
+                </span>
+                <span className="font-mono text-slate-300">{currentRound?.multiplier_small.toFixed(2)}x</span>
               </div>
-              <div className="font-mono text-xl sm:text-2xl font-bold text-indigo-300">
+              <div className="font-mono text-2xl sm:text-4xl font-black text-white tracking-tight">
                 ${(currentRound?.total_small_pool ?? 0).toLocaleString()}
               </div>
-              <div className="text-[10px] sm:text-[11px] font-mono text-slate-400">
-                Liability: <span className="text-rose-400">${liabilitySmall.toFixed(0)}</span>
+              <div className="text-[10px] sm:text-xs font-mono text-indigo-200/80 flex items-center justify-between">
+                <span>Pool Amount</span>
+                <span className="text-rose-400">Liab: ${liabilitySmall.toFixed(0)}</span>
               </div>
             </div>
           </div>
@@ -280,6 +325,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
               Under MAX_PROFIT, system forces outcome that leaves lowest total payout liability to players.
             </div>
+          </div>
+
+          {/* Force Win on Running Round */}
+          <div className="p-3 sm:p-4 bg-gradient-to-r from-rose-950/40 to-slate-950/60 border-2 border-rose-500/40 rounded-xl space-y-2.5 shadow-lg">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] sm:text-xs font-bold text-rose-300 uppercase tracking-wider flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse"></span>
+                FORCE WIN ON RUNNING BOARD
+              </span>
+              {currentRound && (
+                <span className="font-mono text-[10px] text-slate-400">
+                  Round: #{currentRound.id.slice(0, 6).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:gap-3">
+              <button
+                onClick={() => onForceOutcome(forcedChoice === 'BIG' ? null : 'BIG')}
+                className={`flex flex-col items-center justify-center gap-0.5 py-3 px-3 rounded-xl font-bold text-xs border-2 transition-all cursor-pointer min-h-[52px] ${
+                  forcedChoice === 'BIG'
+                    ? 'bg-emerald-600 text-white border-emerald-400 shadow-lg shadow-emerald-950 ring-2 ring-emerald-400/50'
+                    : 'bg-emerald-950/60 text-emerald-400 border-emerald-500/60 hover:bg-emerald-900/60 hover:scale-[1.02]'
+                }`}
+              >
+                <span className="text-sm font-black uppercase tracking-wider">Force BIG Win</span>
+                <span className="text-[10px] opacity-90 font-mono">(5-9) NOW</span>
+              </button>
+              <button
+                onClick={() => onForceOutcome(forcedChoice === 'SMALL' ? null : 'SMALL')}
+                className={`flex flex-col items-center justify-center gap-0.5 py-3 px-3 rounded-xl font-bold text-xs border-2 transition-all cursor-pointer min-h-[52px] ${
+                  forcedChoice === 'SMALL'
+                    ? 'bg-indigo-600 text-white border-indigo-400 shadow-lg shadow-indigo-950 ring-2 ring-indigo-400/50'
+                    : 'bg-indigo-950/60 text-indigo-400 border-indigo-500/60 hover:bg-indigo-900/60 hover:scale-[1.02]'
+                }`}
+              >
+                <span className="text-sm font-black uppercase tracking-wider">Force SMALL Win</span>
+                <span className="text-[10px] opacity-90 font-mono">(0-4) NOW</span>
+              </button>
+            </div>
+            {forcedChoice && (
+              <div className="text-[10px] sm:text-xs text-rose-200 text-center font-mono bg-rose-950/60 p-1.5 rounded-lg border border-rose-500/40">
+                ⚠️ {forcedChoice} win will be enforced on the running round
+              </div>
+            )}
           </div>
         </div>
 

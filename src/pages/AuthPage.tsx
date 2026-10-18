@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Check, ChevronDown, Eye, EyeOff, Globe, Lock, Mail, Smartphone, ShieldCheck, Gift } from 'lucide-react';
 import { AppBar } from '../ui/Bars';
 import { getRememberedIdentifier, login, register, type LoginMethod, type Session } from '../auth/auth';
+import { referralApi, ReferralError } from '../referral/client';
+import { money } from '../ui/format';
 
 interface AuthPageProps {
   mode: 'login' | 'register';
@@ -10,6 +12,8 @@ interface AuthPageProps {
   onBack: () => void;
   onAuthed: (session: Session, isNew: boolean) => void;
   onForgot: () => void;
+  /** Code from an invite link, prefilled on the register form. */
+  initialInvite?: string;
 }
 
 const COUNTRY_CODES = [
@@ -48,7 +52,7 @@ const Field: React.FC<{ icon: React.ReactNode; label: string; htmlFor: string; e
 const inputCls =
   'h-12 w-full rounded-2xl border-2 border-transparent bg-card px-4 text-base text-ink shadow-sm outline-none transition-colors placeholder:text-ink-mute/70 focus:border-brand-400';
 
-export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, onAuthed, onForgot }) => {
+export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, onAuthed, onForgot, initialInvite = '' }) => {
   const remembered = getRememberedIdentifier();
   const [method, setMethod] = useState<LoginMethod>(remembered?.method ?? 'phone');
   const [countryCode, setCountryCode] = useState(remembered?.countryCode ?? '+880');
@@ -56,7 +60,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
   const [email, setEmail] = useState(remembered?.method === 'email' ? remembered.value : '');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [invite, setInvite] = useState('');
+  const [invite, setInvite] = useState(initialInvite);
+  const [inviter, setInviter] = useState<{ name: string; welcome: number } | null>(null);
   const [showPw, setShowPw] = useState(false);
   const [remember, setRemember] = useState(true);
   const [agree, setAgree] = useState(false);
@@ -64,6 +69,24 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
   const [busy, setBusy] = useState(false);
 
   const isRegister = mode === 'register';
+
+  // Look the invite code up as it's typed, to show whose it is
+  useEffect(() => {
+    setInviter(null);
+    setErrors(({ invite: _, ...rest }) => rest);
+    if (!isRegister || invite.length < 4) return;
+    let stale = false;
+    const t = setTimeout(() => {
+      referralApi
+        .check(invite)
+        .then((r) => !stale && setInviter({ name: r.inviter, welcome: r.bonuses.welcome }))
+        .catch((err) => !stale && err instanceof ReferralError && err.status === 404 && setErrors((e) => ({ ...e, invite: 'Invite code not found' })));
+    }, 400);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [invite, isRegister]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,8 +96,22 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
       if (!agree) return setErrors({ agree: 'Please accept the privacy agreement to continue' });
     }
     setBusy(true);
+    let inviteCode: string | undefined;
+    if (isRegister && invite) {
+      try {
+        inviteCode = (await referralApi.check(invite)).code;
+      } catch (err) {
+        setBusy(false);
+        return setErrors({
+          invite:
+            err instanceof ReferralError && err.status === 404
+              ? 'Invite code not found'
+              : "Couldn't check the invite code. Try again, or clear it to sign up without one.",
+        });
+      }
+    }
     const result = isRegister
-      ? await register({ method, countryCode, phone, email, password })
+      ? await register({ method, countryCode, phone, email, password, inviteCode })
       : await login({ method, countryCode, phone, email, password, remember });
     setBusy(false);
     if (result.ok) onAuthed(result.session, isRegister);
@@ -215,14 +252,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
                 className={inputCls}
               />
             </Field>
-            <Field icon={<Gift className="h-4 w-4" />} label="Invite code (optional)" htmlFor="auth-invite">
+            <Field icon={<Gift className="h-4 w-4" />} label="Invite code (optional)" htmlFor="auth-invite" error={errors.invite}>
               <input
                 id="auth-invite"
                 placeholder="Invite code"
                 value={invite}
-                onChange={(e) => setInvite(e.target.value.replace(/\s/g, '').slice(0, 16))}
-                className={inputCls}
+                onChange={(e) => setInvite(e.target.value.replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, 12))}
+                autoCapitalize="characters"
+                className={`${inputCls} font-semibold uppercase tracking-widest`}
               />
+              {inviter && (
+                <p className="mt-1.5 text-sm font-medium text-green-400">
+                  Invited by {inviter.name} · you get a {money(inviter.welcome, 0)} sign-up bonus
+                </p>
+              )}
             </Field>
           </>
         )}

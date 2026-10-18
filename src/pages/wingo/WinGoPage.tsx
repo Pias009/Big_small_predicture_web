@@ -205,7 +205,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
         <div className="relative space-y-3 px-3 pt-3">
           <section aria-label="Wallet" className="card px-4 pb-4 pt-4 text-center">
             <div className="flex items-center justify-center gap-2">
-              <AnimatedNumber value={balance} format={(n) => money(n)} className="text-gold font-display text-[26px] font-black tabular" />
+              <AnimatedNumber value={balance} format={(n) => money(n)} className="text-gold font-display text-[21px] font-black tabular" />
               <button onClick={refresh} aria-label="Refresh balance" className="grid h-9 w-9 place-items-center rounded-full text-ink-mute hover:bg-page">
                 <RefreshCw className={`h-5 w-5 ${spinning ? 'animate-spin' : ''}`} />
               </button>
@@ -213,16 +213,16 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
             <p className="flex items-center justify-center gap-1.5 text-sm font-medium text-ink-soft">
               <Wallet className="h-4 w-4 text-brand-500" /> Wallet balance
             </p>
-            <div className="mt-4 grid grid-cols-2 gap-3">
+            <div className="mt-3 grid grid-cols-2 gap-5 px-2">
               <button
                 onClick={onWithdraw}
-                className="h-12 rounded-full bg-gradient-to-b from-red-500 to-red-600 text-lg font-extrabold text-white shadow-[0_0_22px_-6px_rgb(255_61_99/0.9)] active:scale-[0.98]"
+                className="h-10 rounded-full bg-gradient-to-b from-red-500 to-red-600 text-[15px] font-extrabold text-white shadow-[0_0_22px_-6px_rgb(255_61_99/0.9)] active:scale-[0.98]"
               >
                 Withdraw
               </button>
               <button
                 onClick={onDeposit}
-                className="shine h-12 rounded-full bg-gradient-to-b from-green-400 to-green-600 text-lg font-extrabold text-night shadow-[0_0_22px_-6px_rgb(77_255_166/0.9)] active:scale-[0.98]"
+                className="shine h-10 rounded-full bg-gradient-to-b from-green-400 to-green-600 text-[15px] font-extrabold text-night shadow-[0_0_22px_-6px_rgb(77_255_166/0.9)] active:scale-[0.98]"
               >
                 Deposit
               </button>
@@ -400,7 +400,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
                   aria-label={`Betting closed, ${remaining} seconds to the draw`}
                 >
                   {ss.split('').map((c, i) => (
-                    <span key={i} className="grid h-40 w-28 place-items-center rounded-2xl bg-white shadow-[0_0_40px_-4px_rgb(224_33_138/0.9)]">
+                    <span key={i} className="grid h-40 w-28 place-items-center rounded-2xl bg-gradient-to-br from-[#8b3dff] via-[#c02bd0] to-[#ff5c8a] ring-2 ring-white/40 shadow-[0_0_40px_-4px_rgb(224_33_138/0.9),inset_0_2px_0_rgb(255_255_255/0.35)]">
                       <AnimatePresence mode="popLayout" initial={false}>
                         <motion.span
                           key={c + i}
@@ -408,7 +408,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
                           animate={{ rotateX: 0, opacity: 1 }}
                           exit={{ rotateX: 90, opacity: 0 }}
                           transition={{ duration: 0.3 }}
-                          className="bg-gradient-to-b from-[#8b3dff] to-[#e0218a] bg-clip-text font-display text-[100px] font-black leading-none text-transparent"
+                          className="font-display text-[100px] font-black leading-none text-white [text-shadow:0_4px_12px_rgb(0_0_0/0.35),0_0_24px_rgb(255_255_255/0.45)]"
                         >
                           {c}
                         </motion.span>
@@ -433,7 +433,6 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
         onRules={() => setRulesOpen(true)}
         onConfirm={(p, amount) => {
           setPick(null);
-          setTab('mine');
           onPlaceBet(p, amount);
         }}
       />

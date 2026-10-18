@@ -6,7 +6,7 @@ import { isNumberPick, pickLabel, colorsOf } from '../../engine/wingo';
 import { INTERVAL_NAMES, money } from '../../ui/format';
 
 export const MULTIPLIERS = [1, 5, 10, 20, 50, 100];
-const BASE_AMOUNTS = [1, 10, 100, 1000];
+const BASE_AMOUNTS = [1, 5, 20, 50, 100];
 
 /** Header colour for each pick. */
 /** `text` is the readable label colour on that gradient (neon green needs dark text). */
@@ -35,15 +35,18 @@ interface BetSheetProps {
 }
 
 export const BetSheet: React.FC<BetSheetProps> = ({ pick, interval, balance, defaultMultiplier, onClose, onConfirm, onRules }) => {
-  const [base, setBase] = useState(10);
-  const [qty, setQty] = useState(1);
+  const [base, setBase] = useState(1);
+  // Kept as text so the box can be cleared and retyped; empty counts as 0 until it loses focus
+  const [qtyText, setQtyText] = useState('1');
+  const qty = Number(qtyText) || 0;
+  const setQty = (fn: (q: number) => number) => setQtyText(String(fn(Math.max(1, qty))));
   const [mult, setMult] = useState(defaultMultiplier);
   const [agree, setAgree] = useState(true);
 
   // Each time the sheet opens, start from the board's multiplier
   useEffect(() => {
     if (pick) {
-      setQty(1);
+      setQtyText('1');
       setMult(defaultMultiplier);
     }
   }, [pick, defaultMultiplier]);
@@ -52,8 +55,8 @@ export const BetSheet: React.FC<BetSheetProps> = ({ pick, interval, balance, def
   const theme = pick ? pickTheme(pick) : pickTheme('GREEN');
   const tooMuch = total > balance;
 
-  const chip = (on: boolean) =>
-    `h-9 min-w-12 rounded-lg px-3 text-sm font-bold transition-colors ${
+  const chip = (on: boolean, compact = false) =>
+    `h-9 rounded-lg text-sm font-bold transition-colors ${compact ? 'min-w-11 px-2' : 'min-w-12 px-3'} ${
       on ? `bg-gradient-to-b ${theme.button} ${theme.text} shadow` : 'bg-page text-ink-soft hover:bg-line'
     }`;
 
@@ -78,7 +81,7 @@ export const BetSheet: React.FC<BetSheetProps> = ({ pick, interval, balance, def
           <span className="text-[15px] font-semibold text-ink">Balance</span>
           <div className="flex gap-1.5">
             {BASE_AMOUNTS.map((b) => (
-              <button key={b} onClick={() => setBase(b)} aria-pressed={base === b} className={chip(base === b)}>
+              <button key={b} onClick={() => setBase(b)} aria-pressed={base === b} className={chip(base === b, true)}>
                 {b}
               </button>
             ))}
@@ -98,8 +101,10 @@ export const BetSheet: React.FC<BetSheetProps> = ({ pick, interval, balance, def
             <input
               aria-label="Quantity"
               inputMode="numeric"
-              value={qty}
-              onChange={(e) => setQty(Math.max(1, Math.min(9999, Number(e.target.value.replace(/\D/g, '')) || 1)))}
+              value={qtyText}
+              onChange={(e) => setQtyText(e.target.value.replace(/\D/g, '').replace(/^0+/, '').slice(0, 4))}
+              onFocus={(e) => e.target.select()}
+              onBlur={() => !qty && setQtyText('1')}
               className="h-9 w-16 rounded-lg border border-line bg-page text-center text-base font-bold text-ink outline-none focus:border-brand-400"
             />
             <button

@@ -18,9 +18,11 @@ import type {
   User,
 } from './types/game';
 import { AdminDashboard } from './components/AdminDashboard';
+import { AffiliatePanel } from './components/AffiliatePanel';
 import { connectGame, type GameSocket } from './engine/localSocket';
 import { payoutMultiplier, periodOf, pickLabel } from './engine/wingo';
-import { getAccount, getSession, logout, type Session } from './auth/auth';
+import { getAccount, getAccountReferral, getSession, logout, maskedContact, updateAccountReferral, type Session } from './auth/auth';
+import { pendingRef, referralApi, ReferralError, type ReferralProfile } from './referral/client';
 import { soundEffects } from './utils/audio';
 import { BottomNav, type NavTab } from './ui/BottomNav';
 import { DepositSheet, InfoSheet, SoonSheet, Toast } from './ui/Dialogs';
@@ -32,6 +34,7 @@ import { AuthPage } from './pages/AuthPage';
 import { WinGoPage } from './pages/wingo/WinGoPage';
 import { AccountPage } from './pages/AccountPage';
 import { PromoPage } from './pages/PromoPage';
+import { InvitePage } from './pages/InvitePage';
 
 const INTERVALS: IntervalSeconds[] = [30, 60, 180, 300];
 
@@ -40,13 +43,41 @@ const NOTICE =
 
 /* ------------------------------------------------------------------ routing */
 
-type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'admin';
-const PROTECTED: Route[] = ['wingo', 'account'];
+type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'invite' | 'admin';
+const PROTECTED: Route[] = ['wingo', 'account', 'invite'];
+
+const CONFETTI_COLORS = ['#ff4d4f', '#ffc53d', '#52c41a', '#40a9ff', '#9254de', '#ff85c0', '#ff7a45'];
+
+/** Confetti raining down over the win card for a couple of seconds. */
+const rainConfetti = () => {
+  const end = Date.now() + 2500;
+  const frame = () => {
+    confetti({
+      particleCount: 3,
+      angle: 270,
+      spread: 60,
+      startVelocity: 8,
+      gravity: 0.6,
+      ticks: 320,
+      scalar: 0.9,
+      shapes: ['square', 'circle'],
+      origin: { x: Math.random(), y: -0.05 },
+      colors: CONFETTI_COLORS,
+      disableForReducedMotion: true,
+    });
+    if (Date.now() < end) requestAnimationFrame(frame);
+  };
+  frame();
+};
 
 const parseHash = (): { route: Route; next?: Route } => {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [path, query] = raw.split('?');
-  const next = new URLSearchParams(query || '').get('next') as Route | null;
+  const params = new URLSearchParams(query || '');
+  const next = params.get('next') as Route | null;
+  // Invite links (#/register?ref=CODE, or ?ref=CODE before the hash): keep the code until sign-up
+  const ref = params.get('ref') || new URLSearchParams(window.location.search).get('ref');
+  if (ref) pendingRef.set(ref.toUpperCase());
   const map: Record<string, Route> = {
     '': 'home',
     login: 'login',
@@ -56,6 +87,7 @@ const parseHash = (): { route: Route; next?: Route } => {
     account: 'account',
     activity: 'activity',
     promotion: 'promotion',
+    invite: 'invite',
     admin: 'admin',
   };
   return { route: map[path] ?? 'home', next: next ?? undefined };
@@ -105,6 +137,11 @@ export default function App() {
   const [installHelpOpen, setInstallHelpOpen] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [soonItem, setSoonItem] = useState<GameTile | { name: string } | null>(null);
+  const [referral, setReferral] = useState<{ profile: ReferralProfile | null; error: string | null; loading: boolean }>({
+    profile: null,
+    error: null,
+    loading: false,
+  });
 
   // Socket handlers are bound once; they read live values through refs
   const sessionRef = useRef(session);
@@ -251,7 +288,7 @@ export default function App() {
           const won = mine.outcome === 'won';
           if (won) {
             soundEffects.win();
-            confetti({ particleCount: 90, spread: 75, origin: { y: 0.55 }, colors: ['#ff5cb8', '#ffd23f', '#4dffa6', '#3ee6ff', '#a35cff'], disableForReducedMotion: true });
+            rainConfetti();
           } else {
             soundEffects.loss();
           }
@@ -292,6 +329,69 @@ export default function App() {
     }
   }, [session, bindAccount]);
 
+  /* ---------------- referrals */
+  // Register this account with the referral service (once), then move any bonus waiting there
+  // into the wallet: the new player's welcome bonus, or an inviter's bonus for friends who joined.
+  const referralBusy = useRef(false);
+  const syncReferral = useCallback(async () => {
+    const s = sessionRef.current;
+    const socket = socketRef.current;
+    const account = s && getAccount(s.userId);
+    const link = s && getAccountReferral(s.userId);
+    if (!s || !socket || !account || !link || referralBusy.current) return;
+    referralBusy.current = true;
+    setReferral((r) => ({ ...r, loading: true }));
+    const creds = { userId: s.userId, secret: link.secret };
+    try {
+      if (!link.joined) {
+        try {
+          const p = await referralApi.join({ ...creds, username: account.username, contact: maskedContact(account), inviteCode: link.invitedWith });
+          updateAccountReferral(s.userId, { joined: true, code: p.code });
+        } catch (err) {
+          // The code was checked at sign-up; if it's gone since, join without it rather than never
+          if (err instanceof ReferralError && err.status === 404 && link.invitedWith) {
+            updateAccountReferral(s.userId, { invitedWith: undefined });
+            const p = await referralApi.join({ ...creds, username: account.username, contact: maskedContact(account) });
+            updateAccountReferral(s.userId, { joined: true, code: p.code });
+          } else throw err;
+        }
+      }
+      const { amount, profile } = await referralApi.claim(creds);
+      // Claimed is claimed: credit the wallet even if the player logged out meanwhile
+      if (amount > 0) socket.emit('TOP_UP_BALANCE', { userId: s.userId, amount });
+      if (sessionRef.current?.userId !== s.userId) return;
+      setReferral({ profile, error: null, loading: false });
+      if (amount > 0) {
+        soundEffects.win();
+        notify('success', `Referral bonus: ${money(amount)} added to your wallet`);
+      }
+    } catch (err) {
+      if (sessionRef.current?.userId === s.userId) {
+        setReferral((r) => ({ ...r, loading: false, error: err instanceof Error ? err.message : 'Referral service unavailable' }));
+      }
+    } finally {
+      referralBusy.current = false;
+    }
+  }, [notify]);
+
+  // Once the wallet is loaded, and then every minute so inviters see new friends' bonuses arrive
+  const walletReady = !!currentUser && currentUser.id === session?.userId;
+  useEffect(() => {
+    if (!walletReady) return;
+    syncReferral();
+    const t = setInterval(syncReferral, 60_000);
+    const onVisible = () => document.visibilityState === 'visible' && syncReferral();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [walletReady, syncReferral]);
+
+  useEffect(() => {
+    if (!session) setReferral({ profile: null, error: null, loading: false });
+  }, [session]);
+
   /* ---------------- actions */
   const requireLogin = (target: Route) => {
     if (sessionRef.current) go(target);
@@ -319,6 +419,7 @@ export default function App() {
   const refresh = () => bindAccount(socketRef.current, sessionRef.current);
 
   const onAuthed = (s: Session, isNew: boolean) => {
+    if (isNew) pendingRef.clear();
     setSession(s);
     bindAccount(socketRef.current, s);
     notify('success', isNew ? `Welcome to Apex, ${s.username}!` : `Welcome back, ${s.username}`);
@@ -369,6 +470,9 @@ export default function App() {
             onTogglePause={() => socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval })}
             onForceSettleNow={() => socketRef.current?.emit('ADMIN_FORCE_SETTLE_NOW', { intervalSeconds: activeInterval })}
           />
+          <div className="mt-4 sm:mt-6">
+            <AffiliatePanel />
+          </div>
         </div>
       </div>
     );
@@ -406,6 +510,7 @@ export default function App() {
           onBack={() => (window.history.length > 1 ? window.history.back() : go('home'))}
           onAuthed={onAuthed}
           onForgot={() => setForgotOpen(true)}
+          initialInvite={pendingRef.get()}
         />
       )}
 
@@ -446,10 +551,21 @@ export default function App() {
           onSupport={() => setSupportOpen(true)}
           onLogout={doLogout}
           onCopied={() => notify('success', 'UID copied')}
+          onInvite={() => go('invite')}
+          inviteHint={referral.profile ? `${referral.profile.invitees.length} joined` : undefined}
         />
       )}
 
-      {(route === 'activity' || route === 'promotion') && <PromoPage kind={route} onPlay={play} />}
+      {(route === 'activity' || route === 'promotion') && <PromoPage kind={route} onPlay={play} onInvite={() => requireLogin('invite')} />}
+
+      {route === 'invite' && session && (
+        <InvitePage
+          {...referral}
+          onRefresh={syncReferral}
+          onBack={() => (window.history.length > 1 ? window.history.back() : go('account'))}
+          onCopied={(what) => notify('success', `${what} copied`)}
+        />
+      )}
 
       {navTab && (
         <BottomNav
