@@ -3,26 +3,44 @@
  *
  * Accounts live on each player's device, so the referral graph is kept here instead: a player
  * registers their account id once and gets an invite code; signing up with someone's code links
- * the two accounts and credits both. Bonuses wait here until the player's app claims them into
- * its wallet, so an inviter who is offline still gets paid the next time they open Apex.
+ * the two accounts. When the referred friend makes a qualifying deposit (e.g. ৳500), both the
+ * friend (+৳150) and the inviter (+৳150) receive their bonus directly in their wallets.
  *
- *   GET  ?action=check&code=CODE   is the code valid, and whose is it
- *   POST ?action=join   { userId, username, contact, secret, inviteCode? }   register (idempotent)
- *   POST ?action=me     { userId, secret }   code, invited friends, bonus history
- *   POST ?action=claim  { userId, secret }   take the unclaimed bonus, once
- *   GET  ?action=admin  header x-admin-key   every member, affiliate and referred sign-up
+ *   GET  ?action=config                                 read current referral & turnover settings
+ *   POST ?action=config            header x-admin-key   update referral & turnover settings
+ *   GET  ?action=check&code=CODE                        is the code valid, and whose is it
+ *   POST ?action=join              { userId, username, contact, secret, inviteCode? }   register (idempotent)
+ *   POST ?action=me                { userId, secret }   code, invited friends, bonus history
+ *   POST ?action=claim             { userId, secret }   take the unclaimed bonus, once
+ *   GET  ?action=admin             header x-admin-key   every member, affiliate, config and referred sign-up
  *
  * Storage: see _store.ts (Upstash Redis on Vercel). Set ADMIN_KEY to require a key for the admin list.
  */
 import { createHash, randomInt } from 'node:crypto';
 import { adminDenied, adminProtected, getStore, isAdmin, storageProblem, type KV, type StorageKind } from './_store.js';
 import { credit as walletCredit } from './_wallet.js';
-import { track } from './_users.js';
+import { getProfile, saveProfile, track } from './_users.js';
 
-/** Credited to the inviter for each friend who signs up with their code. */
-const INVITER_BONUS = Number(process.env.REFERRAL_INVITER_BONUS) || 100;
-/** Credited to a new player who signs up with an invite code. */
-const WELCOME_BONUS = Number(process.env.REFERRAL_WELCOME_BONUS) || 50;
+export interface ReferralConfig {
+  /** Minimum deposit in Taka for first-deposit referral bonus (default: 500). */
+  minDepositForBonus: number;
+  /** Bonus in Taka credited to the new referred player upon making min deposit (default: 150). */
+  refereeBonus: number;
+  /** Commission in Taka credited to the inviter upon the referee's qualifying deposit (default: 150). */
+  referrerBonus: number;
+  /** Deposit turnover multiplier required before withdrawals are allowed (e.g. 1.0 = 100% of deposited). */
+  turnoverMultiplier: number;
+  /** Whether the dual-sided deposit bonus is currently active. */
+  bonusEnabled: boolean;
+}
+
+export const DEFAULT_REFERRAL_CONFIG: ReferralConfig = {
+  minDepositForBonus: 500,
+  refereeBonus: 150,
+  referrerBonus: 150,
+  turnoverMultiplier: 1.0,
+  bonusEnabled: true,
+};
 
 /* ------------------------------------------------------------------ records */
 
@@ -56,6 +74,7 @@ const K = {
   invitees: (id: string) => `ref:inv:${id}`,
   rewards: (id: string) => `ref:rw:${id}`,
   pending: (id: string) => `ref:p:${id}`,
+  config: 'ref:config',
 };
 
 const parse = <T>(raw: string | null | undefined): T | null => {
@@ -81,13 +100,43 @@ const text = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
 const validId = (v: unknown): v is string => typeof v === 'string' && /^[\w-]{4,64}$/.test(v);
 const validSecret = (v: unknown): v is string => typeof v === 'string' && v.length >= 16 && v.length <= 128;
 
+/* ------------------------------------------------------------------ config */
+
+export const readReferralConfig = async (kv: KV): Promise<ReferralConfig> => {
+  const raw = await kv.get(K.config);
+  if (!raw) return DEFAULT_REFERRAL_CONFIG;
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      minDepositForBonus: Number(parsed.minDepositForBonus) > 0 ? Number(parsed.minDepositForBonus) : DEFAULT_REFERRAL_CONFIG.minDepositForBonus,
+      refereeBonus: Number(parsed.refereeBonus) >= 0 ? Number(parsed.refereeBonus) : DEFAULT_REFERRAL_CONFIG.refereeBonus,
+      referrerBonus: Number(parsed.referrerBonus) >= 0 ? Number(parsed.referrerBonus) : DEFAULT_REFERRAL_CONFIG.referrerBonus,
+      turnoverMultiplier: typeof parsed.turnoverMultiplier === 'number' && parsed.turnoverMultiplier >= 0 ? parsed.turnoverMultiplier : DEFAULT_REFERRAL_CONFIG.turnoverMultiplier,
+      bonusEnabled: parsed.bonusEnabled !== false,
+    };
+  } catch {
+    return DEFAULT_REFERRAL_CONFIG;
+  }
+};
+
+export const saveReferralConfig = async (kv: KV, update: Record<string, unknown>): Promise<ReferralConfig> => {
+  const current = await readReferralConfig(kv);
+  const next: ReferralConfig = {
+    minDepositForBonus: update.minDepositForBonus !== undefined && Number(update.minDepositForBonus) > 0 ? Number(update.minDepositForBonus) : current.minDepositForBonus,
+    refereeBonus: update.refereeBonus !== undefined && Number(update.refereeBonus) >= 0 ? Number(update.refereeBonus) : current.refereeBonus,
+    referrerBonus: update.referrerBonus !== undefined && Number(update.referrerBonus) >= 0 ? Number(update.referrerBonus) : current.referrerBonus,
+    turnoverMultiplier: update.turnoverMultiplier !== undefined && Number(update.turnoverMultiplier) >= 0 ? Number(update.turnoverMultiplier) : current.turnoverMultiplier,
+    bonusEnabled: update.bonusEnabled !== undefined ? !!update.bonusEnabled : current.bonusEnabled,
+  };
+  await kv.set(K.config, JSON.stringify(next));
+  return next;
+};
+
 /* ------------------------------------------------------------------ actions */
 
 type Result = { status: number; body: unknown };
 const ok = (body: unknown): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
-
-const bonuses = () => ({ inviter: INVITER_BONUS, welcome: WELCOME_BONUS });
 
 const getMember = async (kv: KV, id: string) => parse<Member>(await kv.get(K.member(id)));
 
@@ -103,8 +152,8 @@ const authed = async (kv: KV, input: Record<string, unknown>) => {
   return m && m.secretHash === hash(input.secret) ? m : null;
 };
 
-/** Pay a bonus into the wallet. The pending counter only tells the app to announce it. */
-const credit = async (kv: KV, userId: string, reward: Reward, username: string) => {
+/** Pay a bonus into the wallet. The pending counter tells the app to announce it. */
+export const creditReferral = async (kv: KV, userId: string, reward: Reward, username: string) => {
   await kv.rpush(K.rewards(userId), JSON.stringify(reward));
   await walletCredit(kv, userId, reward.amount, 'referral', reward.kind, reward.kind === 'invite' ? `${reward.from} joined` : `Invited by ${reward.from}`);
   await kv.incrby(K.pending(userId), reward.amount);
@@ -113,6 +162,7 @@ const credit = async (kv: KV, userId: string, reward: Reward, username: string) 
 
 /** What a player sees on their invite page. */
 const profile = async (kv: KV, m: Member) => {
+  const config = await readReferralConfig(kv);
   const [inviteeIds, rewardRows, pending, inviter] = await Promise.all([
     kv.lrange(K.invitees(m.userId)),
     kv.lrange(K.rewards(m.userId)),
@@ -136,7 +186,8 @@ const profile = async (kv: KV, m: Member) => {
     rewards,
     totalEarned: rewards.reduce((s, r) => s + r.amount, 0),
     pending: Number(pending) || 0,
-    bonuses: bonuses(),
+    bonuses: { inviter: config.referrerBonus, welcome: config.refereeBonus },
+    config,
   };
 };
 
@@ -146,13 +197,27 @@ const join = async (kv: KV, input: Record<string, unknown>): Promise<Result> => 
   const username = text(input.username, 24);
   if (!username) return fail(400, 'Missing username');
 
-  // Joining twice (e.g. a retry after a dropped response) returns the same profile, with no new bonus
-  const existing = await getMember(kv, userId);
-  if (existing) return existing.secretHash === hash(input.secret) ? ok(await profile(kv, existing)) : fail(403, 'Account mismatch');
-
   const inviteCode = normCode(input.inviteCode);
   const inviter = inviteCode ? await memberByCode(kv, inviteCode) : null;
   if (inviteCode && !inviter) return fail(404, 'Invite code not found');
+
+  // Joining twice (e.g. a retry after a dropped response) returns the same profile
+  const existing = await getMember(kv, userId);
+  if (existing) {
+    if (existing.secretHash !== hash(input.secret)) return fail(403, 'Account mismatch');
+    // If existing account has no referredBy and valid inviter is provided, link them now!
+    if (!existing.referredBy && inviter && inviter.userId !== userId) {
+      existing.referredBy = inviter.userId;
+      await kv.set(K.member(userId), JSON.stringify(existing));
+      await kv.rpush(K.invitees(inviter.userId), userId);
+      const prof = await getProfile(kv, userId);
+      if (prof && !prof.referredBy) {
+        prof.referredBy = inviter.userId;
+        await saveProfile(kv, prof);
+      }
+    }
+    return ok(await profile(kv, existing));
+  }
 
   let code = '';
   for (let i = 0; i < 10 && !code; i++) {
@@ -161,25 +226,30 @@ const join = async (kv: KV, input: Record<string, unknown>): Promise<Result> => 
   }
   if (!code) return fail(503, 'Could not create an invite code, try again');
 
+  const isReferred = !!inviter && inviter.userId !== userId;
   const member: Member = {
     userId,
     username,
     contact: text(input.contact, 64),
     code,
-    referredBy: inviter?.userId ?? null,
-    welcomeBonus: inviter ? WELCOME_BONUS : 0,
-    inviterBonus: inviter ? INVITER_BONUS : 0,
+    referredBy: isReferred ? inviter.userId : null,
+    welcomeBonus: 0,
+    inviterBonus: 0,
     secretHash: hash(input.secret),
     createdAt: new Date().toISOString(),
   };
-  // Two joins racing for the same account: only the first one is credited
+
+  // Two joins racing for the same account: only the first one wins
   if (!(await kv.setnx(K.member(userId), JSON.stringify(member)))) return join(kv, input);
 
   await kv.rpush(K.members, userId);
-  if (inviter) {
+  if (isReferred) {
     await kv.rpush(K.invitees(inviter.userId), userId);
-    await credit(kv, inviter.userId, { amount: INVITER_BONUS, kind: 'invite', from: username, at: member.createdAt }, inviter.username);
-    await credit(kv, userId, { amount: WELCOME_BONUS, kind: 'welcome', from: inviter.username, at: member.createdAt }, username);
+    const prof = await getProfile(kv, userId);
+    if (prof) {
+      prof.referredBy = inviter.userId;
+      await saveProfile(kv, prof);
+    }
   }
   return ok(await profile(kv, member));
 };
@@ -187,6 +257,7 @@ const join = async (kv: KV, input: Record<string, unknown>): Promise<Result> => 
 const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefined): Promise<Result> => {
   if (!isAdmin(adminKey)) return fail(401, adminDenied());
 
+  const config = await readReferralConfig(kv);
   const ids = await kv.lrange(K.members);
   const members = (await kv.mget(ids.map(K.member))).map((raw) => parse<Member>(raw)).filter((x): x is Member => !!x);
   const pending = await kv.mget(members.map((m) => K.pending(m.userId)));
@@ -194,6 +265,17 @@ const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefi
   const byId = new Map(members.map((m) => [m.userId, m]));
   const invitesOf = new Map<string, Member[]>();
   members.forEach((m) => m.referredBy && invitesOf.set(m.referredBy, [...(invitesOf.get(m.referredBy) ?? []), m]));
+
+  const rewardsOf = await Promise.all(members.map((m) => kv.lrange(K.rewards(m.userId))));
+  const earnedOf = new Map(
+    members.map((m, i) => [
+      m.userId,
+      rewardsOf[i]
+        .map((r) => parse<Reward>(r))
+        .filter((r): r is Reward => !!r)
+        .reduce((s, r) => s + r.amount, 0),
+    ])
+  );
 
   const affiliates = members
     .filter((m) => invitesOf.has(m.userId))
@@ -206,7 +288,7 @@ const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefi
         code: m.code,
         joinedAt: m.createdAt,
         invites: friends.length,
-        earned: friends.reduce((s, f) => s + f.inviterBonus, 0),
+        earned: earnedOf.get(m.userId) ?? 0,
         unclaimed: unclaimedOf.get(m.userId) ?? 0,
         lastInviteAt: friends[friends.length - 1].createdAt,
       };
@@ -229,16 +311,19 @@ const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefi
     })
     .reverse();
 
+  const totalBonusCredited = [...earnedOf.values()].reduce((s, n) => s + n, 0);
+
   return ok({
     storage: kind,
     storageProblem: storageProblem(),
     protected: adminProtected(),
-    bonuses: bonuses(),
+    bonuses: { inviter: config.referrerBonus, welcome: config.refereeBonus },
+    config,
     totals: {
       members: members.length,
       affiliates: affiliates.length,
       referred: referred.length,
-      bonusCredited: referred.reduce((s, r) => s + r.welcomeBonus + r.inviterBonus, 0),
+      bonusCredited: totalBonusCredited,
       unclaimed: [...unclaimedOf.values()].reduce((s, n) => s + n, 0),
     },
     affiliates,
@@ -256,16 +341,33 @@ export async function handleReferral(
   const { kv, kind } = getStore();
   try {
     if (method === 'GET' && action === 'admin') return admin(kv, kind, adminKey);
-    // Codes kept in one instance's memory vanish or go unseen by the next request, which looks
-    // like "code not found"; refuse instead so the app keeps the code and retries later
     const problem = storageProblem();
     if (problem) return fail(503, problem);
+
+    if (action === 'config') {
+      if (method === 'GET') return ok({ config: await readReferralConfig(kv) });
+      if (method === 'POST') {
+        if (!isAdmin(adminKey)) return fail(401, adminDenied());
+        return ok({ config: await saveReferralConfig(kv, input) });
+      }
+    }
+
     if (method === 'GET' && action === 'check') {
       const code = normCode(input.code);
       const inviter = code ? await memberByCode(kv, code) : null;
-      return inviter ? ok({ code, inviter: inviter.username, bonuses: bonuses() }) : fail(404, 'Invite code not found');
+      const config = await readReferralConfig(kv);
+      return inviter
+        ? ok({
+            code,
+            inviter: inviter.username,
+            bonuses: { inviter: config.referrerBonus, welcome: config.refereeBonus },
+            config,
+          })
+        : fail(404, 'Invite code not found');
     }
+
     if (method === 'POST' && action === 'join') return join(kv, input);
+
     if (method === 'POST' && (action === 'me' || action === 'claim')) {
       if (!validId(input.userId)) return fail(400, 'Missing account details');
       const m = await authed(kv, input);

@@ -98,12 +98,15 @@ export interface AdminLiveFeedPayload {
   projectedAdminProfitIfBig: number;
   projectedAdminProfitIfSmall: number;
   autoSelectedWinner: Choice;
+  override?: { choice: Choice | null; digit: number | null } | null;
+  algoSuggestion?: { choice: Choice; digit: number; maxProfit: number; minLiability: number } | null;
 }
 
 export interface GameSettings {
   houseCutPercent: number; // default 5.0 (1.0% - 20.0%)
   adminMode: AdminMode;
   manualOverrideChoice: Record<IntervalSeconds, Choice | null>;
+  manualOverrideDigit?: Record<IntervalSeconds, number | null>;
   isPaused: Record<IntervalSeconds, boolean>;
   marketBotsEnabled: boolean;
 }

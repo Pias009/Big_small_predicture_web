@@ -55,6 +55,9 @@ export const WithdrawSheet: React.FC<{
     }
   };
 
+  const turnover = mine?.turnover;
+  const turnoverUnlocked = turnover ? turnover.unlocked : true;
+
   return (
     <Sheet open={open} onClose={onClose} title="Withdraw">
       <div className="max-h-[78vh] space-y-4 overflow-y-auto p-4">
@@ -62,6 +65,70 @@ export const WithdrawSheet: React.FC<{
           <p className="text-sm font-medium text-white/85">Available to withdraw</p>
           <p className="font-display text-2xl font-black tabular">{money(balance)}</p>
         </div>
+
+        {turnover && turnover.deposited > 0 && (
+          <div
+            className={`rounded-2xl border p-3.5 transition-all ${
+              turnover.unlocked
+                ? 'border-emerald-500/30 bg-emerald-950/20 text-emerald-200'
+                : 'border-amber-500/40 bg-amber-950/30 text-amber-200 shadow-md'
+            }`}
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {turnover.unlocked ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
+                )}
+                <span className="text-xs font-bold uppercase tracking-wider">
+                  {turnover.unlocked ? 'Turnover Completed' : 'Deposit Turnover Required'}
+                </span>
+              </div>
+              <span
+                className={`rounded-full px-2 py-0.5 font-mono text-xs font-bold ${
+                  turnover.unlocked ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
+                }`}
+              >
+                {turnover.progress}%
+              </span>
+            </div>
+
+            <div className="mb-2.5 h-2 w-full overflow-hidden rounded-full bg-black/40">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  turnover.unlocked
+                    ? 'bg-gradient-to-r from-emerald-500 to-green-400'
+                    : 'bg-gradient-to-r from-amber-500 to-orange-400'
+                }`}
+                style={{ width: `${Math.min(100, Math.max(3, turnover.progress))}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center text-xs">
+              <div className="rounded-xl border border-white/5 bg-black/30 p-1.5">
+                <p className="text-[10px] text-white/60">Deposited</p>
+                <p className="font-bold tabular text-white">{money(turnover.deposited, 0)}</p>
+              </div>
+              <div className="rounded-xl border border-white/5 bg-black/30 p-1.5">
+                <p className="text-[10px] text-white/60">Wagered</p>
+                <p className="font-bold tabular text-white">{money(turnover.staked, 0)}</p>
+              </div>
+              <div className="rounded-xl border border-white/5 bg-black/30 p-1.5">
+                <p className="text-[10px] text-white/60">{turnover.unlocked ? 'Required' : 'Remaining'}</p>
+                <p className={`font-bold tabular ${turnover.unlocked ? 'text-emerald-300' : 'text-amber-300'}`}>
+                  {turnover.unlocked ? money(turnover.required, 0) : money(turnover.remaining, 0)}
+                </p>
+              </div>
+            </div>
+
+            {!turnover.unlocked && (
+              <p className="mt-2 text-[11px] font-medium leading-tight text-amber-300/90">
+                Turnover multiplier: {turnover.multiplier}x · Wager {money(turnover.remaining, 0)} more in games to unlock withdrawals.
+              </p>
+            )}
+          </div>
+        )}
 
         <form onSubmit={submit} className="space-y-4">
           <div className="grid grid-cols-3 gap-2">
@@ -119,15 +186,24 @@ export const WithdrawSheet: React.FC<{
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /> {error}
             </p>
           )}
+          {!player && (
+            <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-center text-xs font-semibold text-amber-300">
+              Please sign in to request a withdrawal.
+            </p>
+          )}
           <p className="text-xs text-ink-mute">
             The amount leaves your wallet now and is sent to you after a check, usually within a few hours. If we can't pay it, it comes back to your wallet.
           </p>
           <button
-            disabled={!player || !amountOk || !account.trim() || busy || waiting >= 2}
+            disabled={!player || !amountOk || !account.trim() || busy || waiting >= 2 || !turnoverUnlocked}
             className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-b from-red-500 to-red-600 text-lg font-extrabold text-white disabled:opacity-50"
           >
             {busy && <Loader2 className="h-5 w-5 animate-spin" />}
-            {waiting >= 2 ? 'Wait for your pending withdrawals' : `Withdraw ${money(amount, 0)}`}
+            {!turnoverUnlocked
+              ? `Turnover Incomplete (${money(turnover?.remaining ?? 0, 0)} left)`
+              : waiting >= 2
+                ? 'Wait for your pending withdrawals'
+                : `Withdraw ${money(amount, 0)}`}
           </button>
         </form>
 

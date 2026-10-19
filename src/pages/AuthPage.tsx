@@ -61,12 +61,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [invite, setInvite] = useState(initialInvite);
-  const [inviter, setInviter] = useState<{ name: string; welcome: number } | null>(null);
+  const [inviter, setInviter] = useState<{ name: string; welcome: number; minDeposit: number } | null>(null);
   const [showPw, setShowPw] = useState(false);
   const [remember, setRemember] = useState(true);
   const [agree, setAgree] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (initialInvite) setInvite(initialInvite);
+  }, [initialInvite]);
 
   const isRegister = mode === 'register';
 
@@ -79,7 +83,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
     const t = setTimeout(() => {
       referralApi
         .check(invite)
-        .then((r) => !stale && setInviter({ name: r.inviter, welcome: r.bonuses.welcome }))
+        .then(
+          (r) =>
+            !stale &&
+            setInviter({
+              name: r.inviter,
+              welcome: r.config?.refereeBonus ?? r.bonuses.welcome ?? 150,
+              minDeposit: r.config?.minDepositForBonus ?? 500,
+            })
+        )
         .catch((err) => !stale && err instanceof ReferralError && err.status === 404 && setErrors((e) => ({ ...e, invite: 'Invite code not found' })));
     }, 400);
     return () => {
@@ -263,7 +275,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
               />
               {inviter && (
                 <p className="mt-1.5 text-sm font-medium text-green-400">
-                  Invited by {inviter.name} · you get a {money(inviter.welcome, 0)} sign-up bonus
+                  Invited by {inviter.name} · Deposit {money(inviter.minDeposit, 0)} to get a {money(inviter.welcome, 0)} bonus!
                 </p>
               )}
             </Field>

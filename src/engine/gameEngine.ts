@@ -214,6 +214,22 @@ export class GameEngine {
     const liabilityBig = totalBigStake * odds.multBig;
     const liabilitySmall = totalSmallStake * odds.multSmall;
 
+    // Calculate payouts for each digit 0..9 across all roundBets
+    let bestDigit = 0;
+    let minPayout = Infinity;
+    for (let d = 0; d < 10; d++) {
+      const p = roundBets.reduce((sum, b) => sum + payoutMultiplier(b.choice, d) * b.amount, 0);
+      if (p < minPayout) {
+        minPayout = p;
+        bestDigit = d;
+      }
+    }
+    const algoWinner: Choice = bestDigit >= 5 ? 'BIG' : 'SMALL';
+    const algoProfit = Number((currentPool - (minPayout === Infinity ? 0 : minPayout)).toFixed(2));
+
+    const overrideChoice = this.settings.manualOverrideChoice[interval] ?? null;
+    const overrideDigit = this.settings.manualOverrideDigit?.[interval] ?? null;
+
     return {
       intervalSeconds: interval,
       currentRoundPool: Number(currentPool.toFixed(2)),
@@ -222,6 +238,13 @@ export class GameEngine {
       projectedAdminProfitIfBig: Number((currentPool - liabilityBig).toFixed(2)),
       projectedAdminProfitIfSmall: Number((currentPool - liabilitySmall).toFixed(2)),
       autoSelectedWinner: liabilityBig <= liabilitySmall ? 'BIG' : 'SMALL',
+      override: overrideChoice || overrideDigit !== null ? { choice: overrideChoice, digit: overrideDigit } : null,
+      algoSuggestion: {
+        choice: algoWinner,
+        digit: bestDigit,
+        maxProfit: algoProfit,
+        minLiability: Number((minPayout === Infinity ? 0 : minPayout).toFixed(2)),
+      },
     };
   }
 
@@ -252,11 +275,35 @@ export class GameEngine {
     const roundBets = this.betsLedger.filter((b) => b.round_id === round.id);
     const { multBig, multSmall } = this.calculateOdds(interval);
 
-    // The number depends only on when the round started, never on who bet what
-    const winningDigit = this.draw(interval, Date.parse(round.starts_at));
+    let winningDigit: number;
+    let settledBy: 'algorithm' | 'admin_override' = 'algorithm';
+    const overrideDigit = this.settings.manualOverrideDigit?.[interval];
+    const overrideChoice = this.settings.manualOverrideChoice?.[interval];
+
+    if (overrideDigit !== null && overrideDigit !== undefined) {
+      winningDigit = overrideDigit;
+      settledBy = 'admin_override';
+      if (this.settings.manualOverrideDigit) this.settings.manualOverrideDigit[interval] = null;
+    } else if (overrideChoice) {
+      const candidates = overrideChoice === 'BIG' ? [5, 6, 7, 8, 9] : [0, 1, 2, 3, 4];
+      let best = candidates[0];
+      let minP = Infinity;
+      for (const d of candidates) {
+        const p = roundBets.reduce((sum, b) => sum + payoutMultiplier(b.choice, d) * b.amount, 0);
+        if (p < minP) {
+          minP = p;
+          best = d;
+        }
+      }
+      winningDigit = best;
+      settledBy = 'admin_override';
+      this.settings.manualOverrideChoice[interval] = null;
+    } else {
+      winningDigit = this.draw(interval, Date.parse(round.starts_at));
+    }
+
     const winningChoice: Choice = winningDigit >= 5 ? 'BIG' : 'SMALL';
     const winningMultiplier = winningChoice === 'BIG' ? multBig : multSmall;
-    const settledBy = 'algorithm' as const;
 
     const userOutcomes: Record<
       string,
@@ -506,6 +553,22 @@ export class GameEngine {
     this.emit('SETTINGS_UPDATED', this.settings);
   }
 
+  forceOutcome(payload: { intervalSeconds: IntervalSeconds; choice?: Choice | null; digit?: number | null; clear?: boolean }) {
+    const interval = payload.intervalSeconds;
+    if (!this.settings.manualOverrideDigit) {
+      this.settings.manualOverrideDigit = { 30: null, 60: null, 180: null, 300: null };
+    }
+    if (payload.clear) {
+      this.settings.manualOverrideChoice[interval] = null;
+      this.settings.manualOverrideDigit[interval] = null;
+    } else {
+      if (payload.digit !== undefined) this.settings.manualOverrideDigit[interval] = payload.digit;
+      if (payload.choice !== undefined) this.settings.manualOverrideChoice[interval] = payload.choice;
+    }
+    this.broadcastAdminFeed(interval);
+    this.emit('SETTINGS_UPDATED', this.settings);
+  }
+
   /** Create a player account on first sign-in at 0 (money arrives through approved deposits); existing accounts are left untouched. */
   ensureUser(id: string, username: string, startingBalance = 0): User {
     let user = this.users.get(id);
@@ -521,6 +584,14 @@ export class GameEngine {
     const user = this.users.get(userId);
     if (!user) return null;
     user.balance = Number((user.balance + (Number(amount) || 1000)).toFixed(2));
+    this.emit('USER_UPDATED', user);
+    return user;
+  }
+
+  setBalance(userId: string, balance: number): User | null {
+    const user = this.users.get(userId);
+    if (!user) return null;
+    user.balance = Number(Number(balance).toFixed(2));
     this.emit('USER_UPDATED', user);
     return user;
   }

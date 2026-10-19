@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
-import { AlertTriangle, Check, Copy, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, BellRing, Check, Copy, Sparkles, X } from 'lucide-react';
 import { depositApi, TX_LABEL, type DepositRequest, type PlayerSnapshot, type WithdrawRequest } from '../../deposit/client';
+import { onRequestChange, type RequestEvent } from '../../deposit/bus';
+import { soundEffects } from '../../utils/audio';
 import { Badge, Button, Card, Dialog, Empty, ErrorNote, Field, inputCls, Loading, PageHeader, RefreshButton, Tabs, tk, useAction, useAdmin, WarnNote, when } from '../ui';
 
 const copy = (v: string) => navigator.clipboard?.writeText(v).catch(() => {});
@@ -170,6 +172,14 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
         </button>
       </div>
       <Snapshot p={p} onUser={() => onUser(w.userId)} withdrawAmount={w.amount} />
+      {p && p.turnoverRequired !== undefined && p.turnoverRequired > 0 && (
+        <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs">
+          <span className="text-slate-400">Deposit Turnover:</span>
+          <span className={`font-semibold flex items-center gap-1 ${p.turnoverMet ? 'text-emerald-400' : 'text-amber-400'}`}>
+            {p.turnoverMet ? '✓ Met' : '⚠️ Incomplete'}: {tk(p.turnoverAchieved ?? 0)} / {tk(p.turnoverRequired)} ({p.turnoverMultiplier ?? 1}x)
+          </span>
+        </div>
+      )}
       {w.status === 'pending' ? (
         <div className="flex flex-wrap gap-2">
           <Button variant="green" onClick={() => setDialog('pay')} className="flex-1 sm:flex-none">
@@ -224,9 +234,34 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
 
 /** Deposit and withdrawal queues. */
 export const RequestsPage: React.FC<{ onUser: (id: string) => void }> = ({ onUser }) => {
-  const { data, error, loading, reload } = useAdmin(depositApi.admin, 15_000);
+  const { data, error, loading, reload } = useAdmin(depositApi.admin, 4_000);
   const [kind, setKind] = useState<'deposits' | 'withdrawals'>('deposits');
   const [show, setShow] = useState<'pending' | 'done'>('pending');
+  const [alertNote, setAlertNote] = useState<string | null>(null);
+
+  // Instant notification and reload when a player deposits or withdraws
+  useEffect(() => {
+    return onRequestChange((ev: RequestEvent) => {
+      reload();
+      if (ev.action === 'deposit_request') {
+        try {
+          soundEffects.chip();
+        } catch {
+          // ignore
+        }
+        setAlertNote(`⚡ Instant alert: New deposit of ৳${ev.amount?.toLocaleString() ?? ''} from ${ev.username ?? 'player'} arrived!`);
+        setTimeout(() => setAlertNote(null), 8000);
+      } else if (ev.action === 'withdraw_request') {
+        try {
+          soundEffects.chip();
+        } catch {
+          // ignore
+        }
+        setAlertNote(`⚡ Instant alert: New withdrawal request of ৳${ev.amount?.toLocaleString() ?? ''} from ${ev.username ?? 'player'} arrived!`);
+        setTimeout(() => setAlertNote(null), 8000);
+      }
+    });
+  }, [reload]);
 
   const deposits = (data?.requests ?? []).filter((r) => (show === 'pending') === (r.status === 'pending'));
   const withdrawals = (data?.withdrawals ?? []).filter((w) => (show === 'pending') === (w.status === 'pending'));
@@ -235,9 +270,20 @@ export const RequestsPage: React.FC<{ onUser: (id: string) => void }> = ({ onUse
     <>
       <PageHeader
         title="Deposit & withdrawal requests"
-        sub={data ? `${data.totals.pending} deposits and ${data.withdrawTotals.pending} withdrawals waiting` : 'Review player payments'}
+        sub={data ? `${data.totals.pending} deposits and ${data.withdrawTotals.pending} withdrawals waiting (Real-time Instant Sync)` : 'Review player payments'}
         actions={<RefreshButton loading={loading} onClick={reload} />}
       />
+      {alertNote && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-500/40 bg-gradient-to-r from-amber-500/20 to-orange-500/20 p-3.5 text-sm font-semibold text-amber-200 shadow-lg animate-pulse">
+          <div className="flex items-center gap-2.5">
+            <BellRing className="h-5 w-5 text-amber-400 shrink-0" />
+            <span>{alertNote}</span>
+          </div>
+          <button onClick={() => setAlertNote(null)} className="rounded-lg p-1 text-slate-400 hover:text-white">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
       {error && <ErrorNote>{error}</ErrorNote>}
       {data?.storageProblem && <WarnNote>Deposits and withdrawals are closed until storage works: {data.storageProblem}</WarnNote>}
       <div className="mb-4 flex flex-wrap gap-2">

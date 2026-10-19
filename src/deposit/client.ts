@@ -56,6 +56,16 @@ export interface WithdrawRequest {
   reviewedAt: string | null;
 }
 
+export interface TurnoverStatus {
+  deposited: number;
+  staked: number;
+  multiplier: number;
+  required: number;
+  remaining: number;
+  progress: number;
+  unlocked: boolean;
+}
+
 /** A player's server-side money history, shown next to their request so the admin can judge it. */
 export interface PlayerSnapshot {
   bets: number;
@@ -66,6 +76,10 @@ export interface PlayerSnapshot {
   balance: number;
   status: 'active' | 'blocked';
   lastIp: string;
+  turnoverRequired?: number;
+  turnoverAchieved?: number;
+  turnoverMet?: boolean;
+  turnoverMultiplier?: number;
 }
 
 export interface MyDeposits {
@@ -74,6 +88,7 @@ export interface MyDeposits {
   /** Approved taka not yet moved into the wallet. */
   unclaimed: number;
   limits: DepositLimits;
+  turnover?: TurnoverStatus;
 }
 
 export interface DepositAdminData {
@@ -130,6 +145,8 @@ const call = async <T>(action: string, init: { body?: unknown; adminKey?: string
   return data as T;
 };
 
+import { broadcastRequestChange } from './bus';
+
 export interface DepositCredentials {
   userId: string;
   secret: string;
@@ -137,19 +154,39 @@ export interface DepositCredentials {
 
 export const depositApi = {
   accounts: () => call<{ accounts: DepositAccountPublic[]; limits: DepositLimits }>('accounts'),
-  request: (input: DepositCredentials & { username: string; accountId: string; amount: number; trxId: string; sender: string }) =>
-    call<MyDeposits & { request: DepositRequest }>('request', { body: input }),
+  request: async (input: DepositCredentials & { username: string; accountId: string; amount: number; trxId: string; sender: string }) => {
+    const res = await call<MyDeposits & { request: DepositRequest }>('request', { body: input });
+    broadcastRequestChange({ action: 'deposit_request', id: res.request.id, userId: input.userId, username: input.username, amount: input.amount, status: 'pending' });
+    return res;
+  },
   mine: (c: DepositCredentials) => call<MyDeposits>('mine', { body: c }),
   claim: (c: DepositCredentials) => call<MyDeposits & { amount: number }>('claim', { body: c }),
   admin: (adminKey: string) => call<DepositAdminData>('admin', { adminKey }),
-  saveAccount: (input: AccountInput, adminKey: string) => call<{ account: DepositAccount; accounts: DepositAccount[] }>('save-account', { body: input, adminKey }),
-  deleteAccount: (id: string, adminKey: string) => call<{ accounts: DepositAccount[] }>('delete-account', { body: { id }, adminKey }),
-  review: (input: { id: string; approve: boolean; credit?: number; note?: string }, adminKey: string) =>
-    call<{ request: DepositRequest }>('review', { body: input, adminKey }),
-  withdraw: (input: DepositCredentials & { username: string; method: DepositMethod; account: string; amount: number }) =>
-    call<MyDeposits & { withdrawal: WithdrawRequest; balance: number }>('withdraw', { body: input }),
-  reviewWithdraw: (input: { id: string; approve: boolean; payoutTrx?: string; note?: string }, adminKey: string) =>
-    call<{ withdrawal: WithdrawRequest }>('review-withdraw', { body: input, adminKey }),
+  saveAccount: async (input: AccountInput, adminKey: string) => {
+    const res = await call<{ account: DepositAccount; accounts: DepositAccount[] }>('save-account', { body: input, adminKey });
+    broadcastRequestChange({ action: 'account_saved' });
+    return res;
+  },
+  deleteAccount: async (id: string, adminKey: string) => {
+    const res = await call<{ accounts: DepositAccount[] }>('delete-account', { body: { id }, adminKey });
+    broadcastRequestChange({ action: 'account_deleted' });
+    return res;
+  },
+  review: async (input: { id: string; approve: boolean; credit?: number; note?: string }, adminKey: string) => {
+    const res = await call<{ request: DepositRequest }>('review', { body: input, adminKey });
+    broadcastRequestChange({ action: 'deposit_reviewed', id: res.request.id, userId: res.request.userId, username: res.request.username, status: res.request.status, credited: res.request.credited });
+    return res;
+  },
+  withdraw: async (input: DepositCredentials & { username: string; method: DepositMethod; account: string; amount: number }) => {
+    const res = await call<MyDeposits & { withdrawal: WithdrawRequest; balance: number }>('withdraw', { body: input });
+    broadcastRequestChange({ action: 'withdraw_request', id: res.withdrawal.id, userId: input.userId, username: input.username, amount: input.amount, status: 'pending' });
+    return res;
+  },
+  reviewWithdraw: async (input: { id: string; approve: boolean; payoutTrx?: string; note?: string }, adminKey: string) => {
+    const res = await call<{ withdrawal: WithdrawRequest }>('review-withdraw', { body: input, adminKey });
+    broadcastRequestChange({ action: 'withdraw_reviewed', id: res.withdrawal.id, userId: res.withdrawal.userId, username: res.withdrawal.username, status: res.withdrawal.status });
+    return res;
+  },
 };
 
 export const TX_LABEL: Record<TransactionType, string> = { send_money: 'Send Money', cash_out: 'Cash Out', none: 'Transfer' };

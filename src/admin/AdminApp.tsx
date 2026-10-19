@@ -26,6 +26,7 @@ import { FootprintsPage } from './pages/FootprintsPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { RiskPage } from './pages/RiskPage';
 import { RequestsPage } from './pages/RequestsPage';
+import { onRequestChange } from '../deposit/bus';
 
 export type AdminSection = 'overview' | 'game' | 'risk' | 'users' | 'footprints' | 'agents' | 'affiliates' | 'requests' | 'payments';
 
@@ -161,7 +162,13 @@ const Shell: React.FC<{ game: React.ReactNode; onBack: () => void; gateMessage: 
   const [section, setSection] = useState<AdminSection>(sectionFromHash);
   const [menuOpen, setMenuOpen] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
-  const overview = useAdmin(adminUsersApi.overview, 30_000);
+  const overview = useAdmin(adminUsersApi.overview, 10_000);
+
+  useEffect(() => {
+    return onRequestChange(() => {
+      overview.reload();
+    });
+  }, [overview.reload]);
 
   useEffect(() => {
     const onHash = () => setSection(sectionFromHash());

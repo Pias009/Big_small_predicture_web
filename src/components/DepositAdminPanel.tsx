@@ -12,6 +12,7 @@ import {
 } from '../deposit/client';
 import { money } from '../ui/format';
 import { ADMIN_KEY_STORAGE, storedAdminKey } from '../live/client';
+import { onRequestChange } from '../deposit/bus';
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -64,8 +65,12 @@ export const DepositAdminPanel: React.FC<{ numbersOnly?: boolean }> = ({ numbers
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 15_000);
-    return () => clearInterval(t);
+    const unsub = onRequestChange(() => load());
+    const t = setInterval(load, 5_000);
+    return () => {
+      unsub();
+      clearInterval(t);
+    };
   }, [load]);
 
   const saveKey = (e: React.FormEvent) => {

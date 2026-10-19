@@ -28,6 +28,7 @@ import { randomUUID } from 'node:crypto';
 import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV, type StorageKind } from './_store.js';
 import { authUser, balancesOf, credit as walletCredit, debit as walletDebit } from './_wallet.js';
 import { bumpStat, getProfile, statsOf, track } from './_users.js';
+import { readReferralConfig } from './referral.js';
 
 /** Smallest and largest deposit, in taka. */
 const MIN_DEPOSIT = Number(process.env.DEPOSIT_MIN) || 100;
@@ -141,9 +142,84 @@ const fail = (status: number, error: string): Result => ({ status, body: { error
 
 const limits = () => ({ min: MIN_DEPOSIT, max: MAX_DEPOSIT, withdrawMin: MIN_WITHDRAW, withdrawMax: MAX_WITHDRAW });
 
+/* ------------------------------------------------------------------ realtime events */
+
+export type DepositEvent = {
+  action: 'deposit_request' | 'withdraw_request' | 'deposit_reviewed' | 'withdraw_reviewed' | 'account_saved' | 'account_deleted';
+  id?: string;
+  userId?: string;
+  username?: string;
+  amount?: number;
+  status?: string;
+  credited?: number;
+};
+
+type DepositListener = (event: DepositEvent) => void;
+const depositListeners: Set<DepositListener> = new Set();
+export const onDepositEvent = (fn: DepositListener) => {
+  depositListeners.add(fn);
+  return () => {
+    depositListeners.delete(fn);
+  };
+};
+export const emitDepositEvent = (event: DepositEvent) => {
+  for (const fn of depositListeners) {
+    try {
+      fn(event);
+    } catch (e) {
+      console.error('[deposit event error]', e);
+    }
+  }
+};
+
 /* ------------------------------------------------------------------ accounts */
 
-const readAccounts = async (kv: KV) => parse<DepositAccount[]>(await kv.get(K.accounts)) ?? [];
+export const DEFAULT_ACCOUNTS: DepositAccount[] = [
+  {
+    id: 'default-bkash',
+    method: 'bKash',
+    accountNumber: '01712345678',
+    transactionType: 'send_money',
+    instruction: 'Send Money to this personal bKash number. Copy and enter your TrxID.',
+    isActive: true,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'default-nagad',
+    method: 'Nagad',
+    accountNumber: '01812345678',
+    transactionType: 'cash_out',
+    instruction: 'Cash Out to this Nagad agent number. Copy and enter your TrxID.',
+    isActive: true,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'default-usdt',
+    method: 'USDT',
+    accountNumber: 'TQn9Y2khEsLJW1ChVWFMSMeSTow5KAnsP5',
+    transactionType: 'none',
+    instruction: 'USDT (TRC20 network). Copy and enter your transaction hash.',
+    isActive: true,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
+];
+
+const readAccounts = async (kv: KV): Promise<DepositAccount[]> => {
+  const raw = await kv.get(K.accounts);
+  if (!raw) {
+    await kv.set(K.accounts, JSON.stringify(DEFAULT_ACCOUNTS));
+    return DEFAULT_ACCOUNTS;
+  }
+  const parsed = parse<DepositAccount[]>(raw);
+  if (!parsed || parsed.length === 0) {
+    await kv.set(K.accounts, JSON.stringify(DEFAULT_ACCOUNTS));
+    return DEFAULT_ACCOUNTS;
+  }
+  return parsed;
+};
 
 /** What players see: active numbers only, without bookkeeping fields. */
 const publicAccounts = (all: DepositAccount[]) =>
@@ -186,6 +262,7 @@ const saveAccount = async (kv: KV, input: Record<string, unknown>): Promise<Resu
   };
   const next = existing ? all.map((a) => (a.id === id ? account : a)) : [...all, account];
   await kv.set(K.accounts, JSON.stringify(next));
+  emitDepositEvent({ action: 'account_saved' });
   return ok({ account, accounts: next });
 };
 
@@ -194,6 +271,7 @@ const deleteAccount = async (kv: KV, input: Record<string, unknown>): Promise<Re
   const next = all.filter((a) => a.id !== String(input.id ?? ''));
   if (next.length === all.length) return fail(404, 'Number not found');
   await kv.set(K.accounts, JSON.stringify(next));
+  emitDepositEvent({ action: 'account_deleted' });
   return ok({ accounts: next });
 };
 
@@ -212,12 +290,33 @@ const readWithdrawals = async (kv: KV, ids: string[]) =>
 
 const myWithdrawals = async (kv: KV, userId: string) => (await readWithdrawals(kv, await kv.lrange(K.myWithdrawals(userId), -20))).reverse();
 
-const mine = async (kv: KV, userId: string) => ({
-  requests: await myRequests(kv, userId),
-  withdrawals: await myWithdrawals(kv, userId),
-  unclaimed: Number(await kv.get(K.pending(userId))) || 0,
-  limits: limits(),
-});
+const mine = async (kv: KV, userId: string) => {
+  const [stats] = await statsOf(kv, [userId]);
+  const refConfig = await readReferralConfig(kv);
+  const deposited = stats?.deposited ?? 0;
+  const staked = stats?.staked ?? 0;
+  const multiplier = refConfig.turnoverMultiplier;
+  const required = Math.round(deposited * multiplier);
+  const remaining = Math.max(0, required - Math.floor(staked));
+  const progress = required > 0 ? Math.min(100, Math.round((staked / required) * 100)) : 100;
+  const unlocked = staked >= required;
+
+  return {
+    requests: await myRequests(kv, userId),
+    withdrawals: await myWithdrawals(kv, userId),
+    unclaimed: Number(await kv.get(K.pending(userId))) || 0,
+    limits: limits(),
+    turnover: {
+      deposited,
+      staked,
+      multiplier,
+      required,
+      remaining,
+      progress,
+      unlocked,
+    },
+  };
+};
 
 const request = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta): Promise<Result> => {
   const userId = input.userId as string;
@@ -265,6 +364,7 @@ const request = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta)
   await kv.rpush(K.requests, req.id);
   await kv.rpush(K.mine(userId), req.id);
   await track(kv, userId, username, 'deposit_request', `${account.method} ৳${amount} · TrxID ${trxId}`, meta);
+  emitDepositEvent({ action: 'deposit_request', id: req.id, userId, username, amount: req.amount, status: 'pending' });
   return ok({ request: req, ...(await mine(kv, userId)) });
 };
 
@@ -297,11 +397,100 @@ const review = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
     // Only tells the app to announce it; the money is already in the wallet
     await kv.incrby(K.pending(req.userId), credit);
     await track(kv, req.userId, req.username, 'deposit_approved', `${req.method} ৳${credit} credited · TrxID ${req.trxId}`);
+
+    // --- Affiliate Dual-Sided Deposit Bonus ---
+    try {
+      const refConfig = await readReferralConfig(kv);
+      if (refConfig.bonusEnabled && credit >= refConfig.minDepositForBonus) {
+        const bonusKey = `ref:depbonused:${req.userId}`;
+        if (await kv.setnx(bonusKey, '1')) {
+          let inviterId: string | null = null;
+          const userProf = await getProfile(kv, req.userId);
+          if (userProf?.referredBy) {
+            inviterId = userProf.referredBy;
+          } else {
+            const memRaw = await kv.get(`ref:m:${req.userId}`);
+            const mem = memRaw ? parse<{ referredBy?: string | null }>(memRaw) : null;
+            if (mem?.referredBy) inviterId = mem.referredBy;
+          }
+
+          if (inviterId && inviterId !== req.userId) {
+            const inviterProf = await getProfile(kv, inviterId);
+            const inviterMemRaw = await kv.get(`ref:m:${inviterId}`);
+            const inviterMem = inviterMemRaw ? parse<{ username?: string }>(inviterMemRaw) : null;
+            const inviterName = inviterProf?.username || inviterMem?.username || 'Referrer';
+
+            // 1) Referee bonus (the user who deposited min amount)
+            if (refConfig.refereeBonus > 0) {
+              await walletCredit(
+                kv,
+                req.userId,
+                refConfig.refereeBonus,
+                'referral_deposit_bonus',
+                req.id,
+                `Deposit bonus ৳${refConfig.refereeBonus} (Deposit ৳${credit})`
+              );
+              await kv.incrby(`ref:p:${req.userId}`, refConfig.refereeBonus);
+              await kv.incrby(K.pending(req.userId), refConfig.refereeBonus);
+              await kv.rpush(
+                `ref:rw:${req.userId}`,
+                JSON.stringify({
+                  amount: refConfig.refereeBonus,
+                  kind: 'welcome',
+                  from: inviterName,
+                  at: new Date().toISOString(),
+                })
+              );
+              await track(
+                kv,
+                req.userId,
+                req.username,
+                'referral',
+                `First deposit bonus ৳${refConfig.refereeBonus} (Deposit ৳${credit} via ${inviterName})`
+              );
+            }
+
+            // 2) Referrer commission (the user who invited them)
+            if (refConfig.referrerBonus > 0) {
+              await walletCredit(
+                kv,
+                inviterId,
+                refConfig.referrerBonus,
+                'referral_deposit_commission',
+                req.id,
+                `Affiliate commission from ${req.username}'s deposit of ৳${credit}`
+              );
+              await kv.incrby(`ref:p:${inviterId}`, refConfig.referrerBonus);
+              await kv.incrby(K.pending(inviterId), refConfig.referrerBonus);
+              await kv.rpush(
+                `ref:rw:${inviterId}`,
+                JSON.stringify({
+                  amount: refConfig.referrerBonus,
+                  kind: 'invite',
+                  from: req.username,
+                  at: new Date().toISOString(),
+                })
+              );
+              await track(
+                kv,
+                inviterId,
+                inviterName,
+                'referral',
+                `Affiliate commission ৳${refConfig.referrerBonus} from ${req.username}'s ৳${credit} deposit`
+              );
+            }
+          }
+        }
+      }
+    } catch (bonusErr) {
+      console.error('[deposit referral bonus error]', bonusErr);
+    }
   } else {
     // A rejected transaction ID can be submitted again (e.g. after a typo in the amount)
     await kv.del(K.trx(req.method, req.trxId.toUpperCase()));
     await track(kv, req.userId, req.username, 'deposit_rejected', `${req.method} ৳${req.amount}${done.note ? ` · ${done.note}` : ''}`);
   }
+  emitDepositEvent({ action: 'deposit_reviewed', id: done.id, userId: req.userId, username: req.username, status: done.status, credited: done.credited });
   return ok({ request: done });
 };
 
@@ -317,6 +506,21 @@ const withdraw = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
   if (!Number.isInteger(amount) || amount < MIN_WITHDRAW || amount > MAX_WITHDRAW) {
     return fail(400, `Withdrawals must be a whole amount between ৳${MIN_WITHDRAW.toLocaleString()} and ৳${MAX_WITHDRAW.toLocaleString()}`);
   }
+
+  // Check deposit turnover requirement before creating withdrawal request
+  const [userStats] = await statsOf(kv, [userId]);
+  const refConfig = await readReferralConfig(kv);
+  const multiplier = refConfig.turnoverMultiplier;
+  const requiredTurnover = Math.round((userStats?.deposited ?? 0) * multiplier);
+  const staked = userStats?.staked ?? 0;
+  if (staked < requiredTurnover) {
+    const remaining = requiredTurnover - Math.floor(staked);
+    return fail(
+      400,
+      `Turnover requirement not met. You have wagered ৳${Math.floor(staked).toLocaleString()} of ৳${requiredTurnover.toLocaleString()} required (৳${remaining.toLocaleString()} remaining).`
+    );
+  }
+
   const waiting = (await myWithdrawals(kv, userId)).filter((w) => w.status === 'pending').length;
   if (waiting >= MAX_PENDING_WITHDRAWALS) return fail(429, 'You already have withdrawals waiting. Please wait for them to be paid.');
 
@@ -330,6 +534,7 @@ const withdraw = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
   await kv.rpush(K.withdrawals, id);
   await kv.rpush(K.myWithdrawals(userId), id);
   await track(kv, userId, username, 'withdraw_request', `${method} ৳${amount} to ${account}`, meta);
+  emitDepositEvent({ action: 'withdraw_request', id: w.id, userId, username, amount: w.amount, status: 'pending' });
   return ok({ withdrawal: w, balance, ...(await mine(kv, userId)) });
 };
 
@@ -352,15 +557,34 @@ const reviewWithdraw = async (kv: KV, input: Record<string, unknown>): Promise<R
     await walletCredit(kv, w.userId, w.amount, 'withdraw_refund', id, done.note || 'Withdrawal rejected');
     await track(kv, w.userId, w.username, 'withdraw_rejected', `${w.method} ৳${w.amount} returned to wallet${done.note ? ` · ${done.note}` : ''}`);
   }
+  emitDepositEvent({ action: 'withdraw_reviewed', id: done.id, userId: w.userId, username: w.username, status: done.status });
   return ok({ withdrawal: done });
 };
 
 /** What the admin needs to judge a request: the player's server-side money history. */
 const snapshots = async (kv: KV, userIds: string[]) => {
   const ids = [...new Set(userIds)];
+  const refConfig = await readReferralConfig(kv);
   const [stats, balances, profiles] = await Promise.all([statsOf(kv, ids), balancesOf(kv, ids), Promise.all(ids.map((id) => getProfile(kv, id)))]);
   return Object.fromEntries(
-    ids.map((id, i) => [id, { ...stats[i], balance: balances[i], status: profiles[i]?.status ?? 'active', lastIp: profiles[i]?.lastIp ?? '' }])
+    ids.map((id, i) => {
+      const dep = stats[i]?.deposited ?? 0;
+      const stk = stats[i]?.staked ?? 0;
+      const req = Math.round(dep * refConfig.turnoverMultiplier);
+      return [
+        id,
+        {
+          ...stats[i],
+          balance: balances[i],
+          status: profiles[i]?.status ?? 'active',
+          lastIp: profiles[i]?.lastIp ?? '',
+          turnoverRequired: req,
+          turnoverAchieved: stk,
+          turnoverMet: stk >= req,
+          turnoverMultiplier: refConfig.turnoverMultiplier,
+        },
+      ];
+    })
   );
 };
 

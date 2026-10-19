@@ -271,6 +271,11 @@ export const DepositSheet: React.FC<{
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /> {formError}
               </p>
             )}
+            {!player && (
+              <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-center text-xs font-semibold text-amber-300">
+                Please sign in to submit your deposit.
+              </p>
+            )}
             <p className="text-xs text-ink-mute">
               Your wallet is credited once we've found this transaction, usually within a few minutes. Wrong or reused transaction IDs are rejected.
             </p>

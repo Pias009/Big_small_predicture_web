@@ -1,10 +1,18 @@
 /** Client for /api/referral (see api/referral.ts). */
 
 export interface ReferralBonuses {
-  /** Paid to the inviter per friend who joins. */
+  /** Paid to the inviter per friend who joins / qualifies. */
   inviter: number;
   /** Paid to the friend who joins with a code. */
   welcome: number;
+}
+
+export interface ReferralConfig {
+  minDepositForBonus: number;
+  refereeBonus: number;
+  referrerBonus: number;
+  turnoverMultiplier: number;
+  bonusEnabled: boolean;
 }
 
 export interface ReferralProfile {
@@ -16,6 +24,7 @@ export interface ReferralProfile {
   totalEarned: number;
   pending: number;
   bonuses: ReferralBonuses;
+  config?: ReferralConfig;
 }
 
 export interface AffiliateRow {
@@ -45,6 +54,7 @@ export interface ReferralAdminData {
   storageProblem?: string | null;
   protected: boolean;
   bonuses: ReferralBonuses;
+  config?: ReferralConfig;
   totals: { members: number; affiliates: number; referred: number; bonusCredited: number; unclaimed: number };
   affiliates: AffiliateRow[];
   referred: ReferredRow[];
@@ -89,11 +99,13 @@ interface Credentials {
 }
 
 export const referralApi = {
-  check: (code: string) => call<{ code: string; inviter: string; bonuses: ReferralBonuses }>('check', { query: { code } }),
+  check: (code: string) => call<{ code: string; inviter: string; bonuses: ReferralBonuses; config?: ReferralConfig }>('check', { query: { code } }),
   join: (input: Credentials & { username: string; contact: string; inviteCode?: string }) => call<ReferralProfile>('join', { body: input }),
   me: (c: Credentials) => call<ReferralProfile>('me', { body: c }),
   claim: (c: Credentials) => call<{ amount: number; profile: ReferralProfile }>('claim', { body: c }),
   admin: (adminKey: string) => call<ReferralAdminData>('admin', { adminKey }),
+  config: () => call<{ config: ReferralConfig }>('config'),
+  saveConfig: (config: Partial<ReferralConfig>, adminKey: string) => call<{ config: ReferralConfig }>('config', { body: config, adminKey }),
 };
 
 /** Shareable sign-up link carrying an invite code. */

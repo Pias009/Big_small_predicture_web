@@ -26,6 +26,7 @@ import { FIXED_ODDS, payoutMultiplier, periodOf, pickLabel } from './engine/wing
 import { getAccount, getAccountReferral, getSession, logout, maskedContact, updateAccountReferral, type Session } from './auth/auth';
 import { pendingRef, referralApi, ReferralError, type ReferralProfile } from './referral/client';
 import { depositApi, type MyDeposits } from './deposit/client';
+import { onRequestChange } from './deposit/bus';
 import { accountApi, ApiError, type UserStatus } from './account/client';
 import { WithdrawSheet } from './ui/WithdrawSheet';
 import { soundEffects } from './utils/audio';
@@ -83,9 +84,10 @@ const parseHash = (): { route: Route; next?: Route } => {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [path, query] = raw.split('?');
   const params = new URLSearchParams(query || '');
+  const searchParams = new URLSearchParams(window.location.search);
   const next = params.get('next') as Route | null;
-  // Invite links (#/register?ref=CODE, or ?ref=CODE before the hash): keep the code until sign-up
-  const ref = params.get('ref') || new URLSearchParams(window.location.search).get('ref');
+  // Invite links (#/register?ref=CODE, ?ref=CODE, ?code=CODE, etc.): keep the code until sign-up
+  const ref = params.get('ref') || params.get('code') || searchParams.get('ref') || searchParams.get('code');
   if (ref) pendingRef.set(ref.toUpperCase());
   const map: Record<string, Route> = {
     '': 'home',
@@ -99,7 +101,10 @@ const parseHash = (): { route: Route; next?: Route } => {
     invite: 'invite',
     admin: 'admin',
   };
-  return { route: map[path] ?? (path.startsWith('admin/') ? 'admin' : 'home'), next: next ?? undefined };
+  const targetRoute = map[path] ?? (path.startsWith('admin/') ? 'admin' : 'home');
+  // If an invite ref is present in URL and visitor landed on home, direct to register
+  const finalRoute = ref && targetRoute === 'home' ? 'register' : targetRoute;
+  return { route: finalRoute, next: next ?? undefined };
 };
 
 const go = (route: Route, next?: Route) => {
@@ -585,6 +590,17 @@ export default function App() {
     };
   }, [walletReady, depositWaiting, syncDeposits]);
 
+  // Instantly sync deposits and balance whenever an admin reviews a request or another tab updates
+  useEffect(() => {
+    return onRequestChange((ev) => {
+      const s = sessionRef.current;
+      if (!s) return;
+      if (ev.userId && ev.userId !== s.userId) return;
+      syncDeposits();
+      syncWalletRef.current();
+    });
+  }, [syncDeposits]);
+
   /* ---------------- server wallet */
   // The balance lives on the server (api/_wallet.ts); the game engine on this device mirrors it
   const [accountStatus, setAccountStatus] = useState<{ status: UserStatus; reason: string }>({ status: 'active', reason: '' });
@@ -652,12 +668,29 @@ export default function App() {
     if (walletReady && (route === 'wingo' || route === 'account')) syncWallet();
   }, [route, walletReady, syncWallet]);
 
-  /* ---------------- actions */
   const requireLogin = (target: Route) => {
     if (sessionRef.current) go(target);
     else go('login', target);
   };
   const play = () => requireLogin('wingo');
+
+  const openDeposit = () => {
+    if (!sessionRef.current) {
+      notify('info', 'Please sign in to make a deposit');
+      go('login', route === 'wingo' ? 'wingo' : 'account');
+    } else {
+      setDepositOpen(true);
+    }
+  };
+
+  const openWithdraw = () => {
+    if (!sessionRef.current) {
+      notify('info', 'Please sign in to request a withdrawal');
+      go('login', route === 'wingo' ? 'wingo' : 'account');
+    } else {
+      setWithdrawOpen(true);
+    }
+  };
 
   const placeBet = (pick: BetPick, amount: number) => {
     const socket = socketRef.current;
@@ -722,6 +755,51 @@ export default function App() {
 
   /* ---------------- admin console */
   if (route === 'admin') {
+    const handleForceOutcome = async (payload: {
+      intervalSeconds: IntervalSeconds;
+      choice?: Choice | null;
+      digit?: number | null;
+      clear?: boolean;
+    }) => {
+      if (clockMode) {
+        try {
+          await liveApi.override(
+            {
+              interval: payload.intervalSeconds,
+              choice: payload.choice,
+              digit: payload.digit,
+              clear: payload.clear,
+            },
+            storedAdminKey()
+          );
+          pollNow.current();
+        } catch (err) {
+          console.error('Failed to set override in clock mode:', err);
+        }
+      } else {
+        socketRef.current?.emit('ADMIN_FORCE_OUTCOME', payload);
+        setSettings((s) => ({
+          ...s,
+          manualOverrideChoice: {
+            ...s.manualOverrideChoice,
+            [payload.intervalSeconds]: payload.clear ? null : (payload.choice ?? null),
+          },
+          manualOverrideDigit: {
+            ...(s.manualOverrideDigit || { 30: null, 60: null, 180: null, 300: null }),
+            [payload.intervalSeconds]: payload.clear ? null : (payload.digit ?? null),
+          },
+        }));
+      }
+    };
+
+    const activeOverride = clockMode
+      ? (liveAdmin?.override ?? null)
+      : (settings.manualOverrideDigit?.[activeInterval] !== null && settings.manualOverrideDigit?.[activeInterval] !== undefined
+        ? { choice: null, digit: settings.manualOverrideDigit[activeInterval] }
+        : settings.manualOverrideChoice?.[activeInterval]
+        ? { choice: settings.manualOverrideChoice[activeInterval], digit: null }
+        : null);
+
     return (
       <MotionConfig reducedMotion="user">
         <AdminApp
@@ -752,9 +830,12 @@ export default function App() {
                 settings={settings}
                 stats={adminView.stats}
                 liveFeed={adminView.feed}
+                liveBoard={liveBoard}
                 roundsAudit={adminView.audit}
+                activeOverride={activeOverride}
                 onUpdateSettings={(s) => socketRef.current?.emit('ADMIN_UPDATE_SETTINGS', { ...s, activeInterval })}
                 onTogglePause={() => socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval })}
+                onForceOutcome={handleForceOutcome}
                 sharedTable={
                   clockMode
                     ? {
@@ -834,8 +915,8 @@ export default function App() {
           }}
           onPlaceBet={placeBet}
           onBack={() => go('home')}
-          onDeposit={() => setDepositOpen(true)}
-          onWithdraw={() => setWithdrawOpen(true)}
+          onDeposit={openDeposit}
+          onWithdraw={openWithdraw}
           onRefresh={refresh}
           onSupport={() => setSupportOpen(true)}
           onNoticeDetail={() => setNoticeOpen(true)}
@@ -847,8 +928,8 @@ export default function App() {
           account={account}
           balance={currentUser?.balance ?? 0}
           bets={userBets}
-          onDeposit={() => setDepositOpen(true)}
-          onWithdraw={() => setWithdrawOpen(true)}
+          onDeposit={openDeposit}
+          onWithdraw={openWithdraw}
           onRefresh={refresh}
           onPlay={play}
           onBetHistory={play}

@@ -39,6 +39,8 @@ const K = {
   board: (roundId: string) => `live:board:${roundId}`,
   settled: (roundId: string) => `live:settled:${roundId}`,
   audit: (interval: number) => `live:audit:${interval}`,
+  override: (interval: number) => `live:override:${interval}`,
+  roundDigit: (roundId: string) => `live:digit:${roundId}`,
   online: 'live:online',
   volume: 'live:volume', // cents
   count: 'live:count',
@@ -95,10 +97,78 @@ export interface AuditRow {
   players: number;
   paidOut: number;
   profit: number;
+  settledBy?: 'algorithm' | 'admin_override';
 }
 
+/** Determine the drawn digit for a finished round, checking for admin override first. */
+export const resolveRoundDigit = async (
+  kv: KV,
+  interval: Interval,
+  startMs: number,
+  bets: StoredBet[] = []
+): Promise<{ digit: number; settledBy: 'algorithm' | 'admin_override' }> => {
+  const roundId = `${interval}-${startMs}`;
+  const stored = await kv.get(K.roundDigit(roundId));
+  if (stored !== null && stored !== undefined && stored !== '') {
+    const d = Number(stored);
+    if (!isNaN(d)) return { digit: d, settledBy: 'admin_override' };
+  }
+
+  const overrideRaw = await kv.get(K.override(interval));
+  if (overrideRaw) {
+    try {
+      const o = JSON.parse(overrideRaw);
+      let forcedDigit: number | null = null;
+      if (typeof o.digit === 'number' && o.digit >= 0 && o.digit <= 9) {
+        forcedDigit = o.digit;
+      } else if (o.choice === 'BIG') {
+        const bigDigits = [5, 6, 7, 8, 9];
+        let minPayout = Infinity;
+        let best = 7;
+        for (const d of bigDigits) {
+          const p = payoutFor(bets, d);
+          if (p < minPayout) {
+            minPayout = p;
+            best = d;
+          }
+        }
+        forcedDigit = best;
+      } else if (o.choice === 'SMALL') {
+        const smallDigits = [0, 1, 2, 3, 4];
+        let minPayout = Infinity;
+        let best = 2;
+        for (const d of smallDigits) {
+          const p = payoutFor(bets, d);
+          if (p < minPayout) {
+            minPayout = p;
+            best = d;
+          }
+        }
+        forcedDigit = best;
+      }
+
+      if (forcedDigit !== null) {
+        await kv.set(K.roundDigit(roundId), String(forcedDigit), SETTLED_TTL_SECONDS);
+        await kv.del(K.override(interval));
+        return { digit: forcedDigit, settledBy: 'admin_override' };
+      }
+    } catch {}
+  }
+
+  const natural = drawDigit(drawSecret(), interval, startMs);
+  await kv.set(K.roundDigit(roundId), String(natural), SETTLED_TTL_SECONDS);
+  return { digit: natural, settledBy: 'algorithm' };
+};
+
 /** Pay a finished period's winners into their wallets and book the house result, exactly once. */
-const settle = async (kv: KV, interval: Interval, startMs: number, bets: StoredBet[], digit: number) => {
+const settle = async (
+  kv: KV,
+  interval: Interval,
+  startMs: number,
+  bets: StoredBet[],
+  digit: number,
+  settledBy: 'algorithm' | 'admin_override' = 'algorithm'
+) => {
   if (!bets.length) return;
   const roundId = `${interval}-${startMs}`;
   if (!(await kv.setnx(K.settled(roundId), '1', SETTLED_TTL_SECONDS))) return;
@@ -112,7 +182,20 @@ const settle = async (kv: KV, interval: Interval, startMs: number, bets: StoredB
   const totals = summarize(bets);
   const paidOut = payoutFor(bets, digit);
   const profit = Math.round((totals.amount - paidOut) * 100) / 100;
-  const row: AuditRow = { roundId, interval, startMs, digit, pool: totals.amount, big: totals.big, small: totals.small, bets: totals.count, players: totals.players, paidOut, profit };
+  const row: AuditRow = {
+    roundId,
+    interval,
+    startMs,
+    digit,
+    pool: totals.amount,
+    big: totals.big,
+    small: totals.small,
+    bets: totals.count,
+    players: totals.players,
+    paidOut,
+    profit,
+    settledBy,
+  };
   await kv.incrby(K.profit, profit * 100);
   await kv.lpush(K.audit(interval), JSON.stringify(row));
   await kv.ltrim(K.audit(interval), 0, 19);
@@ -124,7 +207,9 @@ const settleRound = async (kv: KV, roundId: string) => {
   const interval = parseInterval(i);
   if (!interval || !(start + interval * 1000 <= Date.now())) return;
   if (await kv.get(K.settled(roundId))) return;
-  await settle(kv, interval, start, parseBets(await kv.lrange(K.bets(roundId))), drawDigit(drawSecret(), interval, start));
+  const bets = parseBets(await kv.lrange(K.bets(roundId)));
+  const { digit, settledBy } = await resolveRoundDigit(kv, interval, start, bets);
+  await settle(kv, interval, start, bets, digit, settledBy);
 };
 
 /** Settle every finished round this player has bets in, so a wallet read always includes their wins. */
@@ -158,8 +243,8 @@ const buildBoard = async (kv: KV, interval: Interval): Promise<LiveBoard> => {
   ]);
   const bets = parseBets(current);
   const prevBets = parseBets(previous);
-  const digit = drawDigit(drawSecret(), interval, p.prevStart);
-  await settle(kv, interval, p.prevStart, prevBets, digit);
+  const { digit, settledBy } = await resolveRoundDigit(kv, interval, p.prevStart, prevBets);
+  await settle(kv, interval, p.prevStart, prevBets, digit, settledBy);
 
   const board: LiveBoard = {
     interval,
@@ -195,7 +280,7 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
   const amount = Math.round(Number(input.amount) * 100) / 100;
   if (!interval || !/^[\w-]{6,64}$/.test(id) || !/^[\w-]{4,64}$/.test(userId) || !name) return fail(400, 'Missing bet details');
   if (!PICK.test(choice)) return fail(400, 'Unknown pick');
-  if (!(amount > 0 && amount <= 1_000_000)) return fail(400, 'Invalid amount');
+  if (!(amount > 0 && amount <= 1_000_000_000)) return fail(400, 'Invalid amount');
   if (!(await authUser(kv, userId, input.secret))) return fail(403, 'Please log in again');
 
   const now = Date.now();
@@ -245,12 +330,13 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
 
 const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> => {
   const p = period(interval);
-  const [board, volume, count, profit, current, ...audits] = await Promise.all([
+  const [board, volume, count, profit, current, overrideRaw, ...audits] = await Promise.all([
     buildBoard(kv, interval),
     kv.get(K.volume),
     kv.get(K.count),
     kv.get(K.profit),
     kv.lrange(K.bets(p.id)),
+    kv.get(K.override(interval)),
     ...INTERVALS.map((i) => kv.lrange(K.audit(i))),
   ]);
   const bets = parseBets(current);
@@ -258,8 +344,22 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
   const payouts = Array.from({ length: 10 }, (_, d) => payoutFor(bets, d));
   const liabilityBig = Math.max(...payouts.slice(5));
   const liabilitySmall = Math.max(...payouts.slice(0, 5));
-  const settings = await readSettings(kv);
   const pool = board.totals.amount;
+
+  // Algorithmic optimal outcome (highest net profit / lowest payout for house)
+  let bestDigit = 0;
+  let minPayout = payouts[0];
+  for (let d = 1; d < 10; d++) {
+    if (payouts[d] < minPayout) {
+      minPayout = payouts[d];
+      bestDigit = d;
+    }
+  }
+  const algoChoice: 'BIG' | 'SMALL' = bestDigit >= 5 ? 'BIG' : 'SMALL';
+  const algoProfit = Math.round((pool - minPayout) * 100) / 100;
+
+  const settings = await readSettings(kv);
+  const activeOverride = overrideRaw ? JSON.parse(overrideRaw) : null;
   const audit = audits
     .flat()
     .map((r) => JSON.parse(r) as AuditRow)
@@ -271,6 +371,14 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
     protected: adminProtected(),
     settings,
     board,
+    override: activeOverride,
+    suggestion: {
+      choice: algoChoice,
+      digit: bestDigit,
+      expectedProfit: algoProfit,
+      minPayout,
+      digitPayouts: payouts,
+    },
     stats: {
       totalVolume: (Number(volume) || 0) / 100,
       totalBets: Number(count) || 0,
@@ -285,6 +393,24 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
     },
     audit,
   });
+};
+
+const updateOverride = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const interval = parseInterval(input.interval);
+  if (!interval) return fail(400, 'interval must be 30, 60, 180 or 300');
+  if (input.clear) {
+    await kv.del(K.override(interval));
+    return ok({ cleared: true, interval });
+  }
+  const choice = input.choice === 'BIG' || input.choice === 'SMALL' ? input.choice : null;
+  const digit = typeof input.digit === 'number' && input.digit >= 0 && input.digit <= 9 ? input.digit : null;
+  if (!choice && digit === null) {
+    await kv.del(K.override(interval));
+    return ok({ cleared: true, interval });
+  }
+  const payload = { choice, digit, setAt: Date.now() };
+  await kv.set(K.override(interval), JSON.stringify(payload), 3600);
+  return ok({ success: true, interval, override: payload });
 };
 
 const updateSettings = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
@@ -326,6 +452,7 @@ export async function handleLive(method: string, action: string, input: Record<s
       return placeBet(kv, input, meta);
     }
     if (method === 'POST' && action === 'settings') return isAdmin(adminKey) ? updateSettings(kv, input) : fail(401, adminDenied());
+    if (method === 'POST' && action === 'override') return isAdmin(adminKey) ? updateOverride(kv, input) : fail(401, adminDenied());
     const interval = parseInterval(input.interval);
     if (method === 'GET' && action === 'board') {
       if (!interval) return fail(400, 'interval must be 30, 60, 180 or 300');

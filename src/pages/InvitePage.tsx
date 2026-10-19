@@ -32,7 +32,9 @@ export const InvitePage: React.FC<InvitePageProps> = ({ profile, error, loading,
 
   const share = async () => {
     if (!profile) return;
-    const text = `Join me on Apex and get a ${money(profile.bonuses.welcome, 0)} sign-up bonus. My invite code: ${profile.code}`;
+    const minDep = profile.config?.minDepositForBonus ?? 500;
+    const refBonus = profile.config?.refereeBonus ?? profile.bonuses.welcome ?? 150;
+    const text = `Join me on Apex! Deposit ${money(minDep, 0)} to get ${money(refBonus, 0)} bonus. My invite code: ${profile.code}`;
     if (navigator.share) {
       try {
         await navigator.share({ title: 'Apex invite', text, url: link });
@@ -41,6 +43,10 @@ export const InvitePage: React.FC<InvitePageProps> = ({ profile, error, loading,
       }
     } else copy(`${text}\n${link}`, 'Invite message');
   };
+
+  const minDep = profile?.config?.minDepositForBonus ?? 500;
+  const refBonus = profile?.config?.refereeBonus ?? profile?.bonuses.welcome ?? 150;
+  const invBonus = profile?.config?.referrerBonus ?? profile?.bonuses.inviter ?? 150;
 
   return (
     <div className="min-h-screen bg-page pb-10">
@@ -57,10 +63,10 @@ export const InvitePage: React.FC<InvitePageProps> = ({ profile, error, loading,
         <span className="absolute -right-10 -top-12 h-40 w-40 rounded-full bg-white/15" />
         <span className="absolute right-16 top-20 h-14 w-14 rounded-full bg-white/10" />
         <h1 className="relative font-display text-2xl font-black [text-shadow:0_2px_0_rgb(60_0_80/0.35)]">Invite friends</h1>
-        <p className="relative mt-1 max-w-[300px] text-sm font-medium text-white/95">
+        <p className="relative mt-1 max-w-[340px] text-sm font-medium text-white/95">
           {profile
-            ? `Get ${money(profile.bonuses.inviter, 0)} for every friend who signs up with your code. They get ${money(profile.bonuses.welcome, 0)} too.`
-            : 'Share your code and earn a bonus for every friend who joins.'}
+            ? `Deposit ${money(minDep, 0)} and get ${money(refBonus, 0)} bonus! You also get ${money(invBonus, 0)} commission for each friend who deposits.`
+            : 'Share your code and earn bonuses when your friends join and deposit.'}
         </p>
       </div>
 

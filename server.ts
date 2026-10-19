@@ -3,12 +3,12 @@ import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { BetPick, IntervalSeconds } from './src/types/game.ts';
+import type { BetPick, Choice, IntervalSeconds } from './src/types/game.ts';
 import { GameEngine } from './src/engine/gameEngine.ts';
 import { drawDigit, drawResults, drawSecret, parseDrawQuery } from './api/draw.ts';
 import { handleReferral } from './api/referral.ts';
 import { handleLive } from './api/live.ts';
-import { handleDeposit } from './api/deposit.ts';
+import { handleDeposit, onDepositEvent } from './api/deposit.ts';
 import { handleUsers } from './api/users.ts';
 import { metaFrom, type ClientMeta } from './api/_store.ts';
 
@@ -22,6 +22,11 @@ const io = new SocketIOServer(server, {
     origin: '*',
     methods: ['GET', 'POST'],
   },
+});
+
+// Broadcast instant deposit and withdrawal updates to all connected admin and player sockets
+onDepositEvent((event) => {
+  io.emit('REQUESTS_UPDATED', event);
 });
 
 app.use(express.json());
@@ -39,10 +44,11 @@ app.get('/api/state', (req, res) => {
 });
 
 // Same shared-result endpoint the Vercel Function provides
-app.get('/api/draw', (req, res) => {
+app.get('/api/draw', async (req, res) => {
   const q = parseDrawQuery(req.query.interval, req.query.count);
   if (!q) return res.status(400).json({ error: 'interval must be 30, 60, 180 or 300' });
-  res.set('Cache-Control', 'no-store').json(drawResults(drawSecret(), q.interval, q.count));
+  const data = await drawResults(drawSecret(), q.interval, q.count);
+  res.set('Cache-Control', 'no-store').json(data);
 });
 
 // The API routes, with the same handlers the Vercel Functions use
@@ -101,6 +107,13 @@ io.on('connection', (socket) => {
     engine.togglePause(payload);
   });
 
+  socket.on(
+    'ADMIN_FORCE_OUTCOME',
+    (payload: { intervalSeconds: IntervalSeconds; choice?: Choice | null; digit?: number | null; clear?: boolean }) => {
+      engine.forceOutcome(payload);
+    }
+  );
+
   // Signed-in players are created on first contact, then bound to this connection
   socket.on('ENSURE_USER', (payload: { userId: string; username: string }) => {
     if (!payload?.userId || !payload.username) return;
@@ -116,7 +129,12 @@ io.on('connection', (socket) => {
     }
   });
 
-  // No TOP_UP_BALANCE: money only moves through the server wallet (api/_wallet.ts)
+  socket.on('SET_BALANCE', (payload: { userId: string; balance: number }) => {
+    if (payload?.userId && Number.isFinite(payload.balance)) {
+      engine.setBalance(payload.userId, payload.balance);
+      socket.emit('STATE_SYNC', engine.getFullState(payload.userId));
+    }
+  });
 });
 
 // Vite Middleware & Static Setup

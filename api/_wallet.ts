@@ -17,7 +17,18 @@ const W = {
   feed: 'wal:tx:all',
 };
 
-export type LedgerType = 'deposit' | 'withdraw' | 'withdraw_refund' | 'bet' | 'win' | 'referral' | 'adjust' | 'commission' | 'welcome';
+export type LedgerType =
+  | 'deposit'
+  | 'withdraw'
+  | 'withdraw_refund'
+  | 'bet'
+  | 'win'
+  | 'referral'
+  | 'adjust'
+  | 'commission'
+  | 'welcome'
+  | 'referral_deposit_bonus'
+  | 'referral_deposit_commission';
 
 export interface LedgerEntry {
   id: string;

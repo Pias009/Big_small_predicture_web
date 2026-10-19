@@ -102,17 +102,29 @@ export const BetSheet: React.FC<BetSheetProps> = ({ pick, interval, balance, def
               aria-label="Quantity"
               inputMode="numeric"
               value={qtyText}
-              onChange={(e) => setQtyText(e.target.value.replace(/\D/g, '').replace(/^0+/, '').slice(0, 4))}
+              onChange={(e) => setQtyText(e.target.value.replace(/\D/g, '').replace(/^0+/, ''))}
               onFocus={(e) => e.target.select()}
               onBlur={() => !qty && setQtyText('1')}
-              className="h-9 w-16 rounded-lg border border-line bg-page text-center text-base font-bold text-ink outline-none focus:border-brand-400"
+              className="h-9 min-w-16 max-w-28 px-2 rounded-lg border border-line bg-page text-center text-base font-bold text-ink outline-none focus:border-brand-400 font-mono"
             />
             <button
-              onClick={() => setQty((q) => Math.min(9999, q + 1))}
+              onClick={() => setQty((q) => q + 1)}
               aria-label="Increase quantity"
               className={`grid h-9 w-9 place-items-center rounded-lg bg-gradient-to-b ${theme.button} ${theme.text}`}
             >
               <Plus className="h-4 w-4" strokeWidth={3} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const unit = base * mult;
+                const maxQ = Math.max(1, Math.floor(balance / unit));
+                setQtyText(String(maxQ));
+              }}
+              title="Set maximum quantity based on your balance"
+              className="h-9 px-2.5 rounded-lg border border-brand-400/40 bg-brand-500/20 text-xs font-bold text-brand-300 hover:bg-brand-500/30 transition-colors"
+            >
+              MAX
             </button>
           </div>
         </div>

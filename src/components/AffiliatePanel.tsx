@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Gift, KeyRound, RefreshCw, Search, UserPlus, Users } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Gift, KeyRound, Loader2, RefreshCw, Save, Search, Settings2, Sliders, UserPlus, Users } from 'lucide-react';
 import { referralApi, ReferralError, type ReferralAdminData } from '../referral/client';
 import { money } from '../ui/format';
 
@@ -17,10 +17,27 @@ export const AffiliatePanel: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
 
+  // Referral & Turnover Configuration State
+  const [minDeposit, setMinDeposit] = useState('500');
+  const [refereeBonus, setRefereeBonus] = useState('150');
+  const [referrerBonus, setReferrerBonus] = useState('150');
+  const [turnoverMult, setTurnoverMult] = useState('1.0');
+  const [bonusEnabled, setBonusEnabled] = useState(true);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [configSuccess, setConfigSuccess] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setData(await referralApi.admin(key));
+      const res = await referralApi.admin(key);
+      setData(res);
+      if (res.config) {
+        setMinDeposit(String(res.config.minDepositForBonus));
+        setRefereeBonus(String(res.config.refereeBonus));
+        setReferrerBonus(String(res.config.referrerBonus));
+        setTurnoverMult(String(res.config.turnoverMultiplier));
+        setBonusEnabled(res.config.bonusEnabled);
+      }
       setError(null);
       setNeedsKey(false);
     } catch (err) {
@@ -47,6 +64,40 @@ export const AffiliatePanel: React.FC = () => {
     setKey(keyDraft);
   };
 
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    setConfigSuccess(null);
+    setError(null);
+    try {
+      const res = await referralApi.saveConfig(
+        {
+          minDepositForBonus: Math.max(1, Number(minDeposit) || 500),
+          refereeBonus: Math.max(0, Number(refereeBonus) || 0),
+          referrerBonus: Math.max(0, Number(referrerBonus) || 0),
+          turnoverMultiplier: Math.max(0, Number(turnoverMult) || 1.0),
+          bonusEnabled,
+        },
+        key
+      );
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              config: res.config,
+              bonuses: { inviter: res.config.referrerBonus, welcome: res.config.refereeBonus },
+            }
+          : null
+      );
+      setConfigSuccess('Referral & turnover settings saved successfully!');
+      setTimeout(() => setConfigSuccess(null), 4000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save referral configuration');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
   const q = query.trim().toLowerCase();
   const match = (...fields: (string | undefined)[]) => !q || fields.some((f) => f?.toLowerCase().includes(q));
   const affiliates = data?.affiliates.filter((a) => match(a.username, a.code, a.contact)) ?? [];
@@ -61,10 +112,10 @@ export const AffiliatePanel: React.FC = () => {
           </span>
           <div>
             <h3 className="text-sm font-bold uppercase tracking-wider text-slate-200">Affiliates &amp; referrals</h3>
-            <p className="text-xs text-slate-500">
-              {data
-                ? `Inviter gets ${money(data.bonuses.inviter, 0)} · new player gets ${money(data.bonuses.welcome, 0)} per sign-up`
-                : 'Invite codes, referred sign-ups and bonuses'}
+            <p className="text-xs text-slate-400">
+              {data?.config
+                ? `Deposit ৳${data.config.minDepositForBonus} gets ৳${data.config.refereeBonus} bonus · Inviter gets ৳${data.config.referrerBonus} · Turnover: ${data.config.turnoverMultiplier}x`
+                : 'Invite codes, dual-sided deposit bonuses & turnover controls'}
             </p>
           </div>
         </div>
@@ -110,6 +161,105 @@ export const AffiliatePanel: React.FC = () => {
         </p>
       )}
 
+      {configSuccess && (
+        <p className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3 text-sm text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 shrink-0" /> {configSuccess}
+        </p>
+      )}
+
+      {/* Admin Referral & Turnover Controls Card */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-4 shadow-inner">
+        <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2.5">
+          <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-amber-300">
+            <Sliders className="h-4 w-4 text-amber-400" /> Referral &amp; Turnover Settings
+          </div>
+          <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold text-slate-400">
+            Live Global Rules
+          </span>
+        </div>
+
+        <form onSubmit={handleSaveConfig} className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-400">Min Deposit for Bonus (৳)</span>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={minDeposit}
+                onChange={(e) => setMinDeposit(e.target.value)}
+                placeholder="500"
+                className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm font-bold text-slate-100 outline-none focus:border-amber-400"
+              />
+              <span className="block text-[10px] text-slate-500">e.g. ৳500 deposit activates bonus</span>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-400">Referee Bonus (New User ৳)</span>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={refereeBonus}
+                onChange={(e) => setRefereeBonus(e.target.value)}
+                placeholder="150"
+                className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm font-bold text-emerald-400 outline-none focus:border-amber-400"
+              />
+              <span className="block text-[10px] text-slate-500">Bonus credited to depositor</span>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-400">Referrer Bonus (Inviter ৳)</span>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={referrerBonus}
+                onChange={(e) => setReferrerBonus(e.target.value)}
+                placeholder="150"
+                className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm font-bold text-fuchsia-400 outline-none focus:border-amber-400"
+              />
+              <span className="block text-[10px] text-slate-500">Commission credited to inviter</span>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold text-slate-400">Deposit Turnover Multiplier</span>
+              <input
+                type="number"
+                min="0"
+                step="0.1"
+                value={turnoverMult}
+                onChange={(e) => setTurnoverMult(e.target.value)}
+                placeholder="1.0"
+                className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm font-bold text-amber-300 outline-none focus:border-amber-400"
+              />
+              <span className="block text-[10px] text-slate-500">e.g. 1.0x = wager 100% of deposit</span>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-300">
+              <input
+                type="checkbox"
+                checked={bonusEnabled}
+                onChange={(e) => setBonusEnabled(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-0"
+              />
+              <span>Enable dual-sided referral deposit bonus</span>
+            </label>
+
+            <button
+              type="submit"
+              disabled={savingConfig}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 px-4 text-xs font-bold text-slate-950 hover:from-amber-400 hover:to-amber-500 disabled:opacity-50"
+            >
+              {savingConfig ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              {savingConfig ? 'Saving…' : 'Save Settings'}
+            </button>
+          </div>
+        </form>
+      </div>
+
       {data?.storage === 'memory' && (
         <p className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-950/30 p-3 text-sm text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -117,12 +267,6 @@ export const AffiliatePanel: React.FC = () => {
             Invite codes can't work yet: {data.storageProblem ?? 'no database is connected.'} New sign-ups keep their invite code and are linked
             automatically once it's connected.
           </span>
-        </p>
-      )}
-      {data && !data.protected && (
-        <p className="flex items-start gap-2 rounded-xl border border-slate-700 bg-slate-950/60 p-3 text-xs text-slate-400">
-          <KeyRound className="mt-0.5 h-4 w-4 shrink-0" />
-          Anyone who opens this page can see this list. Set an ADMIN_KEY environment variable to require a key.
         </p>
       )}
 
@@ -133,7 +277,12 @@ export const AffiliatePanel: React.FC = () => {
               { label: 'Members with a code', value: String(data.totals.members), icon: <Users className="h-4 w-4" /> },
               { label: 'Active affiliates', value: String(data.totals.affiliates), icon: <UserPlus className="h-4 w-4" /> },
               { label: 'Referred sign-ups', value: String(data.totals.referred), icon: <UserPlus className="h-4 w-4" /> },
-              { label: 'Bonus credited', value: money(data.totals.bonusCredited), icon: <Gift className="h-4 w-4" />, sub: `${money(data.totals.unclaimed)} not yet claimed` },
+              {
+                label: 'Bonus credited',
+                value: money(data.totals.bonusCredited),
+                icon: <Gift className="h-4 w-4" />,
+                sub: `${money(data.totals.unclaimed)} not yet claimed`,
+              },
             ].map((s) => (
               <div key={s.label} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
                 <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">

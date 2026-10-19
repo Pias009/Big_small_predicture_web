@@ -10,6 +10,7 @@
  * Set DRAW_SECRET in the Vercel project's environment variables.
  */
 import { createHmac } from 'node:crypto';
+import { getStore } from './_store.js';
 
 const INTERVALS = [30, 60, 180, 300];
 const MAX_COUNT = 50;
@@ -20,13 +21,29 @@ export const drawDigit = (secret: string, interval: number, startMs: number) =>
   createHmac('sha256', secret).update(`${interval}:${startMs}`).digest().readUInt32BE(0) % 10;
 
 /** The `count` most recent periods that have fully ended, newest first. */
-export const drawResults = (secret: string, interval: number, count: number, now = Date.now()) => {
+export const drawResults = async (secret: string, interval: number, count: number, now = Date.now()) => {
   const len = interval * 1000;
   const lastEndedStart = Math.floor(now / len) * len - len;
-  const results = Array.from({ length: count }, (_, i) => {
+  const { kv } = getStore();
+  const items = Array.from({ length: count }, (_, i) => {
     const startMs = lastEndedStart - i * len;
-    return { startMs, digit: drawDigit(secret, interval, startMs) };
+    return { startMs, roundId: `${interval}-${startMs}`, defaultDigit: drawDigit(secret, interval, startMs) };
   });
+
+  const results = await Promise.all(
+    items.map(async (item) => {
+      let digit = item.defaultDigit;
+      try {
+        const forced = await kv.get(`live:digit:${item.roundId}`);
+        if (forced !== null && forced !== undefined && forced !== '') {
+          const d = Number(forced);
+          if (!isNaN(d)) digit = d;
+        }
+      } catch {}
+      return { startMs: item.startMs, digit };
+    })
+  );
+
   return { now, interval, results };
 };
 
@@ -37,11 +54,12 @@ export const parseDrawQuery = (interval: unknown, count: unknown) => {
   return { interval: i, count: c };
 };
 
-export function GET(request: Request) {
+export async function GET(request: Request) {
   const url = new URL(request.url);
   const q = parseDrawQuery(url.searchParams.get('interval'), url.searchParams.get('count'));
   if (!q) return Response.json({ error: 'interval must be 30, 60, 180 or 300' }, { status: 400 });
-  return Response.json(drawResults(drawSecret(), q.interval, q.count), {
+  const data = await drawResults(drawSecret(), q.interval, q.count);
+  return Response.json(data, {
     headers: { 'Cache-Control': 'no-store' },
   });
 }
