@@ -24,6 +24,8 @@ export interface KV {
   ltrim(key: string, start: number, stop: number): Promise<void>;
   lrange(key: string, start?: number, stop?: number): Promise<string[]>;
   incrby(key: string, n: number): Promise<void>;
+  /** INCRBY that returns the new value. */
+  incrbyGet(key: string, n: number): Promise<number>;
   getdel(key: string): Promise<string | null>;
   zadd(key: string, score: number, member: string): Promise<void>;
   zremrangebyscore(key: string, min: number, max: number): Promise<void>;
@@ -51,6 +53,7 @@ const redisKV = (url: string, token: string): KV => {
     ltrim: async (k, a, b) => void (await cmd('LTRIM', k, a, b)),
     lrange: (k, a = 0, b = -1) => cmd('LRANGE', k, a, b),
     incrby: async (k, n) => void (await cmd('INCRBY', k, Math.round(n))),
+    incrbyGet: async (k, n) => Number(await cmd('INCRBY', k, Math.round(n))),
     getdel: (k) => cmd('GETDEL', k),
     zadd: async (k, score, m) => void (await cmd('ZADD', k, score, m)),
     zremrangebyscore: async (k, min, max) => void (await cmd('ZREMRANGEBYSCORE', k, min, max)),
@@ -145,6 +148,12 @@ const memoryKV = (file?: string, legacyFile?: string): KV => {
       data[k] = String((Number(str(k)) || 0) + Math.round(n));
       save();
     },
+    incrbyGet: async (k, n) => {
+      const v = (Number(str(k)) || 0) + Math.round(n);
+      data[k] = String(v);
+      save();
+      return v;
+    },
     getdel: async (k) => {
       const v = str(k);
       delete data[k];
@@ -177,6 +186,44 @@ export const getStore = () => {
   return store;
 };
 
-/** True when the request carries the ADMIN_KEY (or none is configured). */
-export const isAdmin = (key: string | null | undefined) => !process.env.ADMIN_KEY || key === process.env.ADMIN_KEY;
+/**
+ * True when the request carries the ADMIN_KEY. Without one configured, only the local Node server
+ * lets admin calls through; a deployed site refuses them, since they move real money.
+ */
+export const isAdmin = (key: string | null | undefined) => (process.env.ADMIN_KEY ? key === process.env.ADMIN_KEY : !process.env.VERCEL);
 export const adminProtected = () => !!process.env.ADMIN_KEY;
+export const ADMIN_KEY_MISSING = 'Set an ADMIN_KEY environment variable in Vercel and redeploy to use the admin panel.';
+/** Error for a refused admin call. */
+export const adminDenied = () => (!process.env.ADMIN_KEY && process.env.VERCEL ? ADMIN_KEY_MISSING : 'Admin key required');
+
+/** Who is calling, for the activity log: IP, country (on Vercel) and a short device summary. */
+export interface ClientMeta {
+  ip: string;
+  country: string;
+  device: string;
+}
+
+export const deviceOf = (ua: string) => {
+  const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad|iPod/i.test(ua) ? 'iOS' : /Windows/i.test(ua) ? 'Windows' : /Mac OS/i.test(ua) ? 'macOS' : /Linux/i.test(ua) ? 'Linux' : 'Other';
+  const browser = /EdgA?\//i.test(ua) ? 'Edge' : /OPR\//i.test(ua) ? 'Opera' : /SamsungBrowser/i.test(ua) ? 'Samsung' : /Chrome\//i.test(ua) ? 'Chrome' : /Firefox\//i.test(ua) ? 'Firefox' : /Safari\//i.test(ua) ? 'Safari' : 'Browser';
+  return `${browser} · ${os}`;
+};
+
+export const metaFrom = (get: (name: string) => string | null | undefined, fallbackIp = ''): ClientMeta => ({
+  ip: (get('x-forwarded-for') || '').split(',')[0].trim() || get('x-real-ip') || fallbackIp || 'unknown',
+  country: get('x-vercel-ip-country') || '',
+  device: deviceOf(get('user-agent') || ''),
+});
+
+/** What's wrong with storage, in words an admin can act on; null when it's shared and durable. */
+export const storageProblem = (): string | null => {
+  // Without it the draw falls back to a secret in the source code, so results could be worked out in advance
+  if (process.env.VERCEL && !process.env.DRAW_SECRET) {
+    return 'DRAW_SECRET is not set, so anyone with the code could work out results in advance. Add a long random DRAW_SECRET in Vercel (set it once, never change it) and redeploy.';
+  }
+  if (getStore().kind !== 'memory') return null;
+  if (process.env.REDIS_URL || process.env.KV_URL) {
+    return 'Found REDIS_URL but no REST credentials. Connect Upstash Redis (it adds KV_REST_API_URL and KV_REST_API_TOKEN) and redeploy.';
+  }
+  return 'No database connected, so players on different devices are not shared. Connect Upstash Redis to this Vercel project (Storage → Upstash) and redeploy.';
+};

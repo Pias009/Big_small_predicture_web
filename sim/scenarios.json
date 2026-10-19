@@ -1,0 +1,41 @@
+{
+  "_help": "Run with: npm run sim (or npm run sim -- sim/my-file.json). drawSecret/seed/startMs null = fresh each run; copy a run's replay values from results.json here (with repeat 1) to replay that exact run.",
+  "drawSecret": null,
+  "seed": null,
+  "startMs": null,
+  "interval": 30,
+  "repeat": 5,
+  "minBet": 10,
+  "scenarios": [
+    {
+      "name": "board-10",
+      "players": 10,
+      "rounds": 200,
+      "balance": { "min": 500, "max": 5000 },
+      "bet": { "min": 10, "max": 500 },
+      "betChance": 0.8,
+      "picks": { "BIG": 30, "SMALL": 30, "GREEN": 12, "RED": 12, "VIOLET": 6, "NUMBER": 10 },
+      "strategies": { "flat": 60, "percent": 25, "martingale": 15 }
+    },
+    {
+      "name": "board-50",
+      "players": 50,
+      "rounds": 200,
+      "balance": { "min": 200, "max": 20000 },
+      "bet": { "min": 10, "max": 2000 },
+      "betChance": 0.7,
+      "picks": { "BIG": 30, "SMALL": 30, "GREEN": 12, "RED": 12, "VIOLET": 6, "NUMBER": 10 },
+      "strategies": { "flat": 55, "percent": 30, "martingale": 15 }
+    },
+    {
+      "name": "board-100",
+      "players": 100,
+      "rounds": 200,
+      "balance": { "min": 100, "max": 50000 },
+      "bet": { "min": 10, "max": 5000 },
+      "betChance": 0.65,
+      "picks": { "BIG": 30, "SMALL": 30, "GREEN": 12, "RED": 12, "VIOLET": 6, "NUMBER": 10 },
+      "strategies": { "flat": 50, "percent": 30, "martingale": 20 }
+    }
+  ]
+}

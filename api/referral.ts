@@ -15,7 +15,9 @@
  * Storage: see _store.ts (Upstash Redis on Vercel). Set ADMIN_KEY to require a key for the admin list.
  */
 import { createHash, randomInt } from 'node:crypto';
-import { adminProtected, getStore, isAdmin, type KV, type StorageKind } from './_store.js';
+import { adminDenied, adminProtected, getStore, isAdmin, storageProblem, type KV, type StorageKind } from './_store.js';
+import { credit as walletCredit } from './_wallet.js';
+import { track } from './_users.js';
 
 /** Credited to the inviter for each friend who signs up with their code. */
 const INVITER_BONUS = Number(process.env.REFERRAL_INVITER_BONUS) || 100;
@@ -101,9 +103,12 @@ const authed = async (kv: KV, input: Record<string, unknown>) => {
   return m && m.secretHash === hash(input.secret) ? m : null;
 };
 
-const credit = async (kv: KV, userId: string, reward: Reward) => {
+/** Pay a bonus into the wallet. The pending counter only tells the app to announce it. */
+const credit = async (kv: KV, userId: string, reward: Reward, username: string) => {
   await kv.rpush(K.rewards(userId), JSON.stringify(reward));
+  await walletCredit(kv, userId, reward.amount, 'referral', reward.kind, reward.kind === 'invite' ? `${reward.from} joined` : `Invited by ${reward.from}`);
   await kv.incrby(K.pending(userId), reward.amount);
+  await track(kv, userId, username, 'referral', reward.kind === 'invite' ? `Invite bonus ৳${reward.amount} (${reward.from} joined)` : `Welcome bonus ৳${reward.amount} from ${reward.from}'s code`);
 };
 
 /** What a player sees on their invite page. */
@@ -173,14 +178,14 @@ const join = async (kv: KV, input: Record<string, unknown>): Promise<Result> => 
   await kv.rpush(K.members, userId);
   if (inviter) {
     await kv.rpush(K.invitees(inviter.userId), userId);
-    await credit(kv, inviter.userId, { amount: INVITER_BONUS, kind: 'invite', from: username, at: member.createdAt });
-    await credit(kv, userId, { amount: WELCOME_BONUS, kind: 'welcome', from: inviter.username, at: member.createdAt });
+    await credit(kv, inviter.userId, { amount: INVITER_BONUS, kind: 'invite', from: username, at: member.createdAt }, inviter.username);
+    await credit(kv, userId, { amount: WELCOME_BONUS, kind: 'welcome', from: inviter.username, at: member.createdAt }, username);
   }
   return ok(await profile(kv, member));
 };
 
 const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefined): Promise<Result> => {
-  if (!isAdmin(adminKey)) return fail(401, 'Admin key required');
+  if (!isAdmin(adminKey)) return fail(401, adminDenied());
 
   const ids = await kv.lrange(K.members);
   const members = (await kv.mget(ids.map(K.member))).map((raw) => parse<Member>(raw)).filter((x): x is Member => !!x);
@@ -226,6 +231,7 @@ const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefi
 
   return ok({
     storage: kind,
+    storageProblem: storageProblem(),
     protected: adminProtected(),
     bonuses: bonuses(),
     totals: {
@@ -249,12 +255,16 @@ export async function handleReferral(
 ): Promise<Result> {
   const { kv, kind } = getStore();
   try {
+    if (method === 'GET' && action === 'admin') return admin(kv, kind, adminKey);
+    // Codes kept in one instance's memory vanish or go unseen by the next request, which looks
+    // like "code not found"; refuse instead so the app keeps the code and retries later
+    const problem = storageProblem();
+    if (problem) return fail(503, problem);
     if (method === 'GET' && action === 'check') {
       const code = normCode(input.code);
       const inviter = code ? await memberByCode(kv, code) : null;
       return inviter ? ok({ code, inviter: inviter.username, bonuses: bonuses() }) : fail(404, 'Invite code not found');
     }
-    if (method === 'GET' && action === 'admin') return admin(kv, kind, adminKey);
     if (method === 'POST' && action === 'join') return join(kv, input);
     if (method === 'POST' && (action === 'me' || action === 'claim')) {
       if (!validId(input.userId)) return fail(400, 'Missing account details');

@@ -24,6 +24,8 @@ const USER_KEY = 'apex_local_user';
 /** Older builds stored only balances; read once so existing players keep their money. */
 const LEGACY_BALANCES_KEY = 'apex_local_balances';
 const legacyBalance = (id: string): number | undefined => storage.get<Record<string, number>>(LEGACY_BALANCES_KEY, {})[id];
+/** Last balance the server reported per account, so the wallet doesn't flash 0 on reload. */
+const WALLET_CACHE_KEY = 'apex_wallet_cache';
 
 const storage = {
   get<T>(key: string, fallback: T): T {
@@ -116,7 +118,9 @@ export class LocalSocket implements GameSocket {
         break;
       case 'ENSURE_USER': {
         if (!payload.userId || !payload.username) break;
-        engine.ensureUser(payload.userId, payload.username, legacyBalance(payload.userId) ?? 1000);
+        engine.ensureUser(payload.userId, payload.username, 0);
+        // Never trust a balance saved on this device: start from the last server balance seen
+        engine.setBalance(payload.userId, storage.get<Record<string, number>>(WALLET_CACHE_KEY, {})[payload.userId] ?? 0);
         this.userId = payload.userId;
         storage.set(USER_KEY, this.userId);
         this.dispatch('STATE_SYNC', engine.getFullState(this.userId));
@@ -129,9 +133,11 @@ export class LocalSocket implements GameSocket {
           this.dispatch('STATE_SYNC', engine.getFullState(this.userId));
         }
         break;
-      case 'TOP_UP_BALANCE':
-        if (engine.topUp(payload.userId || this.userId, payload.amount)) {
-          this.dispatch('STATE_SYNC', engine.getFullState(this.userId));
+      // The app's copy of the server wallet; money itself only moves on the server
+      case 'SET_BALANCE':
+        if (payload.userId && Number.isFinite(payload.balance)) {
+          engine.setBalance(payload.userId, payload.balance);
+          storage.set(WALLET_CACHE_KEY, { ...storage.get<Record<string, number>>(WALLET_CACHE_KEY, {}), [payload.userId]: payload.balance });
         }
         break;
     }
@@ -147,12 +153,15 @@ export class LocalSocket implements GameSocket {
 }
 
 /**
- * Use the real game server when one answers `/api/state` with JSON; otherwise run the game in
- * the browser. Static hosts (Vercel, Netlify, GitHub Pages) take the local path.
+ * The game runs in the browser on the shared clock (rounds and results from /api/draw, bets and
+ * wallets on the server), on Vercel and on the Node server alike. The old socket.io game is only
+ * used when built with VITE_GAME_SOCKET=1 and a game server answers `/api/state`; it doesn't
+ * touch the server wallets.
  */
 let serverAvailable: Promise<boolean> | null = null;
 
 export const connectGame = async (): Promise<GameSocket> => {
+  if (import.meta.env.VITE_GAME_SOCKET !== '1') return new LocalSocket();
   serverAvailable ??= (async () => {
     try {
       const controller = new AbortController();

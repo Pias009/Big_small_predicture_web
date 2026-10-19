@@ -18,19 +18,23 @@ import type {
   User,
 } from './types/game';
 import { AdminDashboard } from './components/AdminDashboard';
-import { AffiliatePanel } from './components/AffiliatePanel';
+import { AdminApp } from './admin/AdminApp';
 import { connectGame, LocalSocket, type GameSocket } from './engine/localSocket';
 import { liveApi, storedAdminKey, type LiveAdminData } from './live/client';
 import { maskName, summarize, type LiveBoard } from './live/board';
 import { FIXED_ODDS, payoutMultiplier, periodOf, pickLabel } from './engine/wingo';
 import { getAccount, getAccountReferral, getSession, logout, maskedContact, updateAccountReferral, type Session } from './auth/auth';
 import { pendingRef, referralApi, ReferralError, type ReferralProfile } from './referral/client';
+import { depositApi, type MyDeposits } from './deposit/client';
+import { accountApi, ApiError, type UserStatus } from './account/client';
+import { WithdrawSheet } from './ui/WithdrawSheet';
 import { soundEffects } from './utils/audio';
 import { BottomNav, type NavTab } from './ui/BottomNav';
-import { DepositSheet, InfoSheet, SoonSheet, Toast } from './ui/Dialogs';
+import { InfoSheet, SoonSheet, Toast } from './ui/Dialogs';
+import { DepositSheet } from './ui/DepositSheet';
 import { ResultDialog, type ResultData } from './ui/ResultDialog';
 import type { GameTile } from './ui/catalog';
-import { money } from './ui/format';
+import { INTERVAL_NAMES, money } from './ui/format';
 import { HomePage } from './pages/HomePage';
 import { AuthPage } from './pages/AuthPage';
 import { WinGoPage } from './pages/wingo/WinGoPage';
@@ -95,7 +99,7 @@ const parseHash = (): { route: Route; next?: Route } => {
     invite: 'invite',
     admin: 'admin',
   };
-  return { route: map[path] ?? 'home', next: next ?? undefined };
+  return { route: map[path] ?? (path.startsWith('admin/') ? 'admin' : 'home'), next: next ?? undefined };
 };
 
 const go = (route: Route, next?: Route) => {
@@ -118,7 +122,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [settings, setSettings] = useState<GameSettings>({
     houseCutPercent: 5.0,
-    adminMode: 'MAX_PROFIT',
+    adminMode: 'PARI_MUTUEL_PURE',
     manualOverrideChoice: { 30: null, 60: null, 180: null, 300: null },
     isPaused: { 30: false, 60: false, 180: false, 300: false },
     marketBotsEnabled: true,
@@ -138,6 +142,9 @@ export default function App() {
   const [polledBoard, setPolledBoard] = useState<LiveBoard | null>(null);
   const [liveAdmin, setLiveAdmin] = useState<LiveAdminData | null>(null);
   const pollNow = useRef<() => void>(() => {});
+  const betInFlight = useRef(false);
+  /** Logged on the next ping: how this session started. */
+  const pendingEvent = useRef<'login' | 'register' | undefined>(undefined);
 
   // Sheets and overlays
   const [note, setNote] = useState<Note | null>(null);
@@ -154,6 +161,7 @@ export default function App() {
     error: null,
     loading: false,
   });
+  const [deposits, setDeposits] = useState<MyDeposits | null>(null);
 
   // Socket handlers are bound once; they read live values through refs
   const sessionRef = useRef(session);
@@ -264,22 +272,8 @@ export default function App() {
         setUserBets((prev) => [d.bet, ...prev]);
         setCurrentUser((u) => (u ? { ...u, balance: d.updatedBalance } : u));
         notify('success', `Bet placed: ${money(d.bet.amount)} on ${pickLabel(d.bet.choice)}`);
-        // Share the bet on the live table (in socket mode the server already broadcast it)
-        const s = sessionRef.current;
-        if (clockModeRef.current && s) {
-          liveApi
-            .bet({
-              id: d.bet.id,
-              userId: s.userId,
-              username: s.username,
-              interval: Number(d.bet.round_id.split('-')[0]) as IntervalSeconds,
-              roundId: d.bet.round_id,
-              choice: d.bet.choice,
-              amount: d.bet.amount,
-            })
-            .then(() => pollNow.current())
-            .catch(() => {});
-        }
+        // Clock mode registered the bet with the live table first; show it there now
+        if (clockModeRef.current) pollNow.current();
       });
 
       socket.on('BET_ERROR', (d: { message: string }) => {
@@ -289,6 +283,8 @@ export default function App() {
       });
 
       socket.on('ROUND_RESULT', (res: RoundResultPayload) => {
+        // Winnings are paid on the server; pick up the settled balance
+        if (res.userOutcomes && sessionRef.current && res.userOutcomes[sessionRef.current.userId]) setTimeout(() => syncWalletRef.current(), 1200);
         const settled = roundsRef.current[res.intervalSeconds];
         const record: Round = {
           ...(settled && settled.id === res.roundId ? settled : ({} as Round)),
@@ -504,9 +500,9 @@ export default function App() {
           } else throw err;
         }
       }
+      // The bonus is already in the server wallet; `amount` only says there's news to announce
       const { amount, profile } = await referralApi.claim(creds);
-      // Claimed is claimed: credit the wallet even if the player logged out meanwhile
-      if (amount > 0) socket.emit('TOP_UP_BALANCE', { userId: s.userId, amount });
+      if (amount > 0) syncWalletRef.current();
       if (sessionRef.current?.userId !== s.userId) return;
       setReferral({ profile, error: null, loading: false });
       if (amount > 0) {
@@ -515,7 +511,13 @@ export default function App() {
       }
     } catch (err) {
       if (sessionRef.current?.userId === s.userId) {
-        setReferral((r) => ({ ...r, loading: false, error: err instanceof Error ? err.message : 'Referral service unavailable' }));
+        const message =
+          err instanceof ReferralError && err.status === 503
+            ? 'Invite codes are being set up. Please check back soon.'
+            : err instanceof Error
+              ? err.message
+              : 'Referral service unavailable';
+        setReferral((r) => ({ ...r, loading: false, error: message }));
       }
     } finally {
       referralBusy.current = false;
@@ -537,8 +539,118 @@ export default function App() {
   }, [walletReady, syncReferral]);
 
   useEffect(() => {
-    if (!session) setReferral({ profile: null, error: null, loading: false });
+    if (!session) {
+      setReferral({ profile: null, error: null, loading: false });
+      setDeposits(null);
+    }
   }, [session]);
+
+  /* ---------------- deposits */
+  // Approved deposits wait on the server until this device claims them into the wallet
+  const depositBusy = useRef(false);
+  const syncDeposits = useCallback(async () => {
+    const s = sessionRef.current;
+    const socket = socketRef.current;
+    const link = s && getAccountReferral(s.userId);
+    if (!s || !socket || !link || depositBusy.current) return;
+    depositBusy.current = true;
+    try {
+      // Approval already credited the server wallet; `amount` only says there's news to announce
+      const { amount, ...mine } = await depositApi.claim({ userId: s.userId, secret: link.secret });
+      if (amount > 0) syncWalletRef.current();
+      if (sessionRef.current?.userId !== s.userId) return;
+      setDeposits(mine);
+      if (amount > 0) {
+        soundEffects.win();
+        notify('success', `Deposit approved: ${money(amount)} added to your wallet`);
+      }
+    } catch {
+      /* deposits not open yet or offline: try again on the next tick */
+    } finally {
+      depositBusy.current = false;
+    }
+  }, [notify]);
+
+  // Check sooner while a deposit is waiting for review
+  const depositWaiting = !!deposits?.requests.some((r) => r.status === 'pending');
+  useEffect(() => {
+    if (!walletReady) return;
+    syncDeposits();
+    const t = setInterval(syncDeposits, depositWaiting ? 15_000 : 60_000);
+    const onVisible = () => document.visibilityState === 'visible' && syncDeposits();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [walletReady, depositWaiting, syncDeposits]);
+
+  /* ---------------- server wallet */
+  // The balance lives on the server (api/_wallet.ts); the game engine on this device mirrors it
+  const [accountStatus, setAccountStatus] = useState<{ status: UserStatus; reason: string }>({ status: 'active', reason: '' });
+  const applyBalance = useCallback((userId: string, balance: number) => {
+    socketRef.current?.emit('SET_BALANCE', { userId, balance });
+  }, []);
+  const walletBusy = useRef(false);
+  const syncWallet = useCallback(async () => {
+    const s = sessionRef.current;
+    const link = s && getAccountReferral(s.userId);
+    if (!s || !link || walletBusy.current) return;
+    walletBusy.current = true;
+    try {
+      const w = await accountApi.wallet({ userId: s.userId, secret: link.secret });
+      if (sessionRef.current?.userId !== s.userId) return;
+      applyBalance(s.userId, w.balance);
+      setAccountStatus((prev) => {
+        if (w.status === 'blocked' && prev.status !== 'blocked') notify('error', 'Your account is suspended. Please contact customer service.');
+        return { status: w.status, reason: w.blockReason };
+      });
+    } catch {
+      /* offline or not open yet: try again on the next tick */
+    } finally {
+      walletBusy.current = false;
+    }
+  }, [applyBalance, notify]);
+  const syncWalletRef = useRef(syncWallet);
+  syncWalletRef.current = syncWallet;
+
+  /** Tell the server who's here (for the admin's activity log) and pick up the balance. */
+  const pingAccount = useCallback(
+    async (s: Session, event?: 'login' | 'register' | 'open') => {
+      const account = getAccount(s.userId);
+      const link = getAccountReferral(s.userId);
+      if (!account || !link) return;
+      try {
+        const r = await accountApi.ping({ userId: s.userId, secret: link.secret, username: s.username, contact: maskedContact(account), event });
+        if (sessionRef.current?.userId === s.userId) {
+          applyBalance(s.userId, r.balance);
+          setAccountStatus({ status: r.status, reason: r.blockReason });
+        }
+      } catch {
+        /* the activity log can miss a visit */
+      }
+    },
+    [applyBalance]
+  );
+
+  useEffect(() => {
+    if (!walletReady || !session) return;
+    pingAccount(session, pendingEvent.current ?? 'open');
+    pendingEvent.current = undefined;
+    syncWallet();
+    const t = setInterval(syncWallet, 30_000);
+    const onVisible = () => document.visibilityState === 'visible' && syncWallet();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [walletReady, session, pingAccount, syncWallet]);
+
+  // Opening the game or the account page shows the latest balance (e.g. a deposit just approved)
+  useEffect(() => {
+    if (walletReady && (route === 'wingo' || route === 'account')) syncWallet();
+  }, [route, walletReady, syncWallet]);
 
   /* ---------------- actions */
   const requireLogin = (target: Route) => {
@@ -554,20 +666,39 @@ export default function App() {
     if (amount > currentUser.balance) return notify('error', 'Not enough balance. Deposit to keep playing.');
     if ((timers[activeInterval] ?? 0) <= 5) return notify('error', 'Betting is closed for this period');
     soundEffects.chip();
-    socket.emit('PLACE_BET', { userId: session.userId, intervalSeconds: activeInterval, roundId: round?.id, choice: pick, amount });
+    const emit = (betId?: string) =>
+      socket.emit('PLACE_BET', { userId: session.userId, intervalSeconds: activeInterval, roundId: round?.id, choice: pick, amount, betId });
+    if (!clockModeRef.current || !round) return emit();
+
+    // The server takes the stake from the wallet first (and enforces pauses and limits); only an
+    // accepted bet is shown here. No offline fallback: a bet the server never saw isn't a bet.
+    const link = getAccountReferral(session.userId);
+    if (!link) return notify('error', 'Please log in again');
+    if (betInFlight.current) return;
+    betInFlight.current = true;
+    const betId = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    liveApi
+      .bet({ id: betId, userId: session.userId, secret: link.secret, username: session.username, interval: activeInterval, roundId: round.id, choice: pick, amount })
+      .then((r) => {
+        emit(betId);
+        applyBalance(session.userId, r.balance);
+      })
+      .catch((err: Error & { status?: number }) => {
+        soundEffects.lockWarning();
+        notify('error', err.status && err.status < 500 ? err.message : "Can't reach the game server. Your bet wasn't placed.");
+        if (err.status === 409) syncWallet();
+      })
+      .finally(() => (betInFlight.current = false));
   };
 
-  const deposit = (amount: number) => {
-    if (!socketRef.current || !session) return;
-    socketRef.current.emit('TOP_UP_BALANCE', { userId: session.userId, amount });
-    soundEffects.win();
-    notify('success', `${money(amount)} added to your wallet`);
+  const refresh = () => {
+    bindAccount(socketRef.current, sessionRef.current);
+    syncWallet();
   };
-
-  const refresh = () => bindAccount(socketRef.current, sessionRef.current);
 
   const onAuthed = (s: Session, isNew: boolean) => {
     if (isNew) pendingRef.clear();
+    pendingEvent.current = isNew ? 'register' : 'login';
     setSession(s);
     bindAccount(socketRef.current, s);
     notify('success', isNew ? `Welcome to Apex, ${s.username}!` : `Welcome back, ${s.username}`);
@@ -582,54 +713,71 @@ export default function App() {
   };
 
   const account = session ? getAccount(session.userId) : null;
+  const depositPlayer = (s: Session) => {
+    const link = getAccountReferral(s.userId);
+    return link ? { userId: s.userId, secret: link.secret, username: s.username } : null;
+  };
   const navTab: NavTab | null = route === 'home' || route === 'activity' || route === 'promotion' || route === 'account' ? (route as NavTab) : null;
   const recent30 = (history[30] || []).map((r) => r.winning_digit ?? 0);
 
-  /* ---------------- admin console (wide layout) */
+  /* ---------------- admin console */
   if (route === 'admin') {
     return (
-      <div className="min-h-screen bg-slate-950 p-4 text-slate-100">
-        <div className="mx-auto mb-4 flex max-w-6xl items-center justify-between">
-          <button onClick={() => go('home')} className="rounded-xl bg-slate-800 px-4 py-2 text-sm font-semibold">
-            ← Back to Apex
-          </button>
-          <div className="flex gap-1">
-            {INTERVALS.map((s) => (
-              <button
-                key={s}
-                onClick={() => setActiveInterval(s)}
-                className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${s === activeInterval ? 'bg-amber-500 text-slate-950' : 'bg-slate-800'}`}
-              >
-                {s}s
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="mx-auto max-w-6xl">
-          {clockMode && (
-            <p className="mb-4 rounded-xl border border-sky-500/30 bg-sky-950/40 p-3 text-sm text-sky-200">
-              Live figures come from every player's bets on the shared table. Results are drawn by the server for everyone, so Force win,
-              Pause and Settle now only work when the Node game server is running.
-              {liveAdmin?.storage === 'memory' && ' Live data is not being saved: connect Upstash Redis to this Vercel project.'}
-            </p>
-          )}
-          <AdminDashboard
-            activeInterval={activeInterval}
-            currentRound={adminView.round}
-            settings={settings}
-            stats={adminView.stats}
-            liveFeed={adminView.feed}
-            roundsAudit={adminView.audit}
-            onForceOutcome={(c: Choice | null) => socketRef.current?.emit('ADMIN_FORCE_OUTCOME', { intervalSeconds: activeInterval, forcedChoice: c })}
-            onUpdateSettings={(s) => socketRef.current?.emit('ADMIN_UPDATE_SETTINGS', { ...s, activeInterval })}
-            onTogglePause={() => socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval })}
-            onForceSettleNow={() => socketRef.current?.emit('ADMIN_FORCE_SETTLE_NOW', { intervalSeconds: activeInterval })}
-          />
-          <div className="mt-4 sm:mt-6">
-            <AffiliatePanel />
-          </div>
-        </div>
-      </div>
+      <MotionConfig reducedMotion="user">
+        <AdminApp
+          onBack={() => go('home')}
+          game={
+            <div className="space-y-4">
+              <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label="Table">
+                {INTERVALS.map((s) => (
+                  <button
+                    key={s}
+                    role="tab"
+                    aria-selected={s === activeInterval}
+                    onClick={() => setActiveInterval(s)}
+                    className={`h-9 shrink-0 rounded-lg px-4 text-sm font-semibold ${s === activeInterval ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+                  >
+                    {INTERVAL_NAMES[s]}
+                  </button>
+                ))}
+              </div>
+              {clockMode && liveAdmin?.storageProblem && (
+                <p className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-950/40 p-3 text-sm text-amber-200">
+                  <span aria-hidden>⚠️</span> {liveAdmin.storageProblem}
+                </p>
+              )}
+              <AdminDashboard
+                activeInterval={activeInterval}
+                currentRound={adminView.round}
+                settings={settings}
+                stats={adminView.stats}
+                liveFeed={adminView.feed}
+                roundsAudit={adminView.audit}
+                onUpdateSettings={(s) => socketRef.current?.emit('ADMIN_UPDATE_SETTINGS', { ...s, activeInterval })}
+                onTogglePause={() => socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval })}
+                sharedTable={
+                  clockMode
+                    ? {
+                        settings: liveAdmin?.settings ?? null,
+                        storageProblem: liveAdmin?.storageProblem ?? null,
+                        onUpdate: async (patch) => {
+                          try {
+                            const next = await liveApi.settings(patch, storedAdminKey());
+                            setLiveAdmin((a) => (a ? { ...a, settings: next } : a));
+                            pollNow.current();
+                            return null;
+                          } catch (err) {
+                            return err instanceof Error ? err.message : 'Could not save';
+                          }
+                        },
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          }
+        />
+      </MotionConfig>
     );
   }
 
@@ -732,10 +880,30 @@ export default function App() {
       )}
 
       {/* Sheets */}
-      <DepositSheet open={depositOpen} onClose={() => setDepositOpen(false)} onDeposit={deposit} balance={currentUser?.balance ?? 0} />
-      <InfoSheet open={withdrawOpen} onClose={() => setWithdrawOpen(false)} title="Withdraw" icon={<ArrowUpFromLine className="h-8 w-8" />}>
-        Apex runs on test credits, so there is nothing to cash out. Your balance stays in your wallet for play.
-      </InfoSheet>
+      <DepositSheet
+        open={depositOpen}
+        onClose={() => setDepositOpen(false)}
+        balance={currentUser?.balance ?? 0}
+        player={session && depositPlayer(session)}
+        mine={deposits}
+        onMine={setDeposits}
+        onNotify={notify}
+      />
+      <WithdrawSheet
+        open={withdrawOpen}
+        onClose={() => setWithdrawOpen(false)}
+        balance={currentUser?.balance ?? 0}
+        player={session && depositPlayer(session)}
+        mine={deposits}
+        onMine={setDeposits}
+        onRequested={(balance) => session && applyBalance(session.userId, balance)}
+        onNotify={notify}
+      />
+      {accountStatus.status === 'blocked' && session && (
+        <div role="alert" className="fixed inset-x-0 top-0 z-[75] mx-auto max-w-[480px] bg-red-600 px-4 py-2 text-center text-sm font-semibold text-white">
+          Your account is suspended{accountStatus.reason ? `: ${accountStatus.reason}` : ''}. Please contact customer service.
+        </div>
+      )}
       <InfoSheet open={supportOpen} onClose={() => setSupportOpen(false)} title="Customer service" icon={<Headset className="h-8 w-8" />}>
         Live chat with our support team is coming soon.
       </InfoSheet>

@@ -42,6 +42,7 @@ export interface ReferredRow {
 
 export interface ReferralAdminData {
   storage: 'redis' | 'file' | 'memory';
+  storageProblem?: string | null;
   protected: boolean;
   bonuses: ReferralBonuses;
   totals: { members: number; affiliates: number; referred: number; bonusCredited: number; unclaimed: number };

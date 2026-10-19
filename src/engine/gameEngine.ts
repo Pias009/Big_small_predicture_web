@@ -1,9 +1,9 @@
 /**
- * Big/Small game engine: rounds, pari-mutuel odds, market bots, settlement.
+ * Big/Small game engine for the Node game server (server.ts): rounds, fixed odds, market bots,
+ * settlement. Broadcasts go out over socket.io to every client.
  *
- * Runs unchanged in two places:
- *  - server.ts, where broadcasts go out over socket.io to every client;
- *  - the browser (see localSocket.ts) when no game server is reachable, e.g. a static Vercel deploy.
+ * Each round's number comes from `draw` (server.ts passes the same HMAC draw as /api/draw), worked
+ * out from the round's start time alone. Bets, pools and admin settings can't change it.
  */
 import type {
   BetPick,
@@ -23,6 +23,16 @@ import { FIXED_ODDS, payoutMultiplier } from './wingo.ts';
 export const INTERVALS: IntervalSeconds[] = [30, 60, 180, 300];
 
 type Broadcast = (event: string, payload: unknown) => void;
+
+/** The drawn number (0-9) for the round of `interval` that started at `startMs`. */
+export type DrawFn = (interval: IntervalSeconds, startMs: number) => number;
+
+/** Fallback draw when none is given: a fresh random number per round. */
+const randomDraw: DrawFn = () => {
+  const buf = new Uint32Array(1);
+  globalThis.crypto.getRandomValues(buf);
+  return buf[0] % 10;
+};
 
 export type PlaceBetResult =
   | { ok: true; bet: Bet; updatedBalance: number }
@@ -58,7 +68,8 @@ export class GameEngine {
   private readonly users = new Map<string, User>();
   readonly settings: GameSettings = {
     houseCutPercent: 5.0,
-    adminMode: 'MAX_PROFIT',
+    // Results always come from the draw; the other modes no longer exist on the server
+    adminMode: 'PARI_MUTUEL_PURE',
     manualOverrideChoice: { 30: null, 60: null, 180: null, 300: null },
     isPaused: { 30: false, 60: false, 180: false, 300: false },
     // Off by default so pools and the live feed only show real players' bets
@@ -77,7 +88,10 @@ export class GameEngine {
   private readonly listeners = new Set<Broadcast>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(users: User[] = defaultUsers()) {
+  constructor(
+    users: User[] = defaultUsers(),
+    private readonly draw: DrawFn = randomDraw
+  ) {
     users.forEach((u) => this.users.set(u.id, { ...u }));
     this.seedHistory();
     for (const interval of INTERVALS) this.createNewRound(interval);
@@ -117,36 +131,27 @@ export class GameEngine {
 
   // ---------------------------------------------------------------- rounds
 
-  /** Seed history so the ribbons and trend boards are full on start. */
+  /** Fill the ribbons and trend boards with the draws for the periods before start-up. */
   private seedHistory() {
-    const choices: Choice[] = ['BIG', 'SMALL'];
     for (const interval of INTERVALS) {
       const list: Round[] = [];
       const now = Date.now();
       for (let i = 20; i >= 1; i--) {
-        const choice = choices[Math.floor(Math.random() * choices.length)];
-        const digit = choice === 'BIG' ? 5 + Math.floor(Math.random() * 5) : Math.floor(Math.random() * 5);
-        const bigPool = Math.round((400 + Math.random() * 1600) * 100) / 100;
-        const smallPool = Math.round((400 + Math.random() * 1600) * 100) / 100;
-        const total = bigPool + smallPool;
-        const net = total * (1 - this.settings.houseCutPercent / 100);
-        const mult = choice === 'BIG' ? net / (bigPool || 1) : net / (smallPool || 1);
-        const winningMult = FIXED_ODDS.SIZE;
-        const houseCut = total * (this.settings.houseCutPercent / 100);
-
+        const startMs = now - (i + 1) * interval * 1000;
+        const digit = this.draw(interval, startMs);
         const r: Round = {
           id: uid(),
           interval_seconds: interval,
           status: 'settled',
-          total_big_pool: bigPool,
-          total_small_pool: smallPool,
-          winning_choice: choice,
+          total_big_pool: 0,
+          total_small_pool: 0,
+          winning_choice: digit >= 5 ? 'BIG' : 'SMALL',
           winning_digit: digit,
-          winning_multiplier: winningMult,
-          house_profit: Number(houseCut.toFixed(2)),
-          settled_by: Math.random() > 0.8 ? 'admin_override' : 'algorithm',
-          starts_at: new Date(now - (i + 1) * interval * 1000).toISOString(),
-          ends_at: new Date(now - i * interval * 1000).toISOString(),
+          winning_multiplier: FIXED_ODDS.SIZE,
+          house_profit: 0,
+          settled_by: 'algorithm',
+          starts_at: new Date(startMs).toISOString(),
+          ends_at: new Date(startMs + interval * 1000).toISOString(),
           remaining_seconds: 0,
           multiplier_big: FIXED_ODDS.SIZE,
           multiplier_small: FIXED_ODDS.SIZE,
@@ -158,7 +163,6 @@ export class GameEngine {
     }
   }
 
-  /** Pari-mutuel multipliers: net pool / winning side, bounded to [1.05x, 10x]. */
   /** Big/Small pay a fixed ×1.94: the stake back plus 94% profit. */
   private calculateOdds(interval: IntervalSeconds) {
     const multBig = FIXED_ODDS.SIZE;
@@ -179,15 +183,14 @@ export class GameEngine {
       id: uid(),
       interval_seconds: interval,
       status: 'open',
-      // Base liquidity for a realistic market
-      total_big_pool: Math.floor(100 + Math.random() * 200),
-      total_small_pool: Math.floor(100 + Math.random() * 200),
+      // Pools show real stakes only (plus market bots, when an admin turns them on)
+      total_big_pool: 0,
+      total_small_pool: 0,
       winning_choice: null,
       winning_digit: null,
       winning_multiplier: 1.0,
       house_profit: 0.0,
       settled_by: 'algorithm',
-      forced_choice: this.settings.manualOverrideChoice[interval] || null,
       starts_at: now.toISOString(),
       ends_at: new Date(now.getTime() + interval * 1000).toISOString(),
       remaining_seconds: interval,
@@ -249,37 +252,11 @@ export class GameEngine {
     const roundBets = this.betsLedger.filter((b) => b.round_id === round.id);
     const { multBig, multSmall } = this.calculateOdds(interval);
 
-    const totalBigStake = roundBets.filter((b) => b.choice === 'BIG').reduce((s, b) => s + b.amount, 0);
-    const totalSmallStake = roundBets.filter((b) => b.choice === 'SMALL').reduce((s, b) => s + b.amount, 0);
-    const totalPool = round.total_big_pool + round.total_small_pool;
-    const houseEdgePercent = this.settings.houseCutPercent / 100;
-
-    const liabilityBig = totalBigStake * multBig;
-    const liabilitySmall = totalSmallStake * multSmall;
-
-    let winningChoice: Choice = 'BIG';
-    let settledBy: 'algorithm' | 'admin_override' = 'algorithm';
-
-    const forced = this.settings.manualOverrideChoice[interval] || round.forced_choice;
-    if (forced) {
-      winningChoice = forced;
-      settledBy = 'admin_override';
-    } else if (this.settings.adminMode === 'MAX_PROFIT') {
-      // Outcome with the lowest payout liability to players
-      if (liabilityBig < liabilitySmall) winningChoice = 'BIG';
-      else if (liabilitySmall < liabilityBig) winningChoice = 'SMALL';
-      else winningChoice = totalBigStake <= totalSmallStake ? 'BIG' : 'SMALL';
-    } else if (this.settings.adminMode === 'MANUAL_OVERRIDE') {
-      winningChoice = Math.random() < 0.5 ? 'BIG' : 'SMALL';
-      settledBy = 'admin_override';
-    } else {
-      // PARI_MUTUEL_PURE: fair roll
-      winningChoice = Math.random() < 0.5 ? 'BIG' : 'SMALL';
-    }
-
-    const winningDigit =
-      winningChoice === 'BIG' ? 5 + Math.floor(Math.random() * 5) : Math.floor(Math.random() * 5);
+    // The number depends only on when the round started, never on who bet what
+    const winningDigit = this.draw(interval, Date.parse(round.starts_at));
+    const winningChoice: Choice = winningDigit >= 5 ? 'BIG' : 'SMALL';
     const winningMultiplier = winningChoice === 'BIG' ? multBig : multSmall;
+    const settledBy = 'algorithm' as const;
 
     const userOutcomes: Record<
       string,
@@ -314,7 +291,7 @@ export class GameEngine {
     }
 
     const userBetsTotal = roundBets.reduce((sum, b) => sum + b.amount, 0);
-    const houseProfit = Number((totalPool * houseEdgePercent + (userBetsTotal - totalUserPayout)).toFixed(2));
+    const houseProfit = Number((userBetsTotal - totalUserPayout).toFixed(2));
 
     round.winning_choice = winningChoice;
     round.winning_digit = winningDigit;
@@ -323,8 +300,8 @@ export class GameEngine {
     round.settled_by = settledBy;
     round.remaining_seconds = 0;
 
-    this.stats.totalVolume = Number((this.stats.totalVolume + totalPool).toFixed(2));
-    this.stats.netAdminProfit = Number((this.stats.netAdminProfit + Math.max(houseProfit, 0)).toFixed(2));
+    this.stats.totalVolume = Number((this.stats.totalVolume + userBetsTotal).toFixed(2));
+    this.stats.netAdminProfit = Number((this.stats.netAdminProfit + houseProfit).toFixed(2));
 
     const historyList = this.recentHistory.get(interval) || [];
     historyList.unshift({ ...round });
@@ -352,10 +329,6 @@ export class GameEngine {
       userBalances,
       userOutcomes,
     });
-
-    // A manual override applies to one round only
-    this.settings.manualOverrideChoice[interval] = null;
-    this.emit('SETTINGS_UPDATED', this.settings);
 
     // Roll straight into the next round
     const nextRound = this.createNewRound(interval);
@@ -487,23 +460,10 @@ export class GameEngine {
     return { ok: true, bet, updatedBalance: user.balance };
   }
 
-  forceOutcome(payload: { intervalSeconds?: IntervalSeconds; forcedChoice: Choice | null }) {
-    const interval = payload.intervalSeconds || 30;
-    this.settings.manualOverrideChoice[interval] = payload.forcedChoice;
-    const round = this.activeRounds.get(interval);
-    if (round) {
-      round.forced_choice = payload.forcedChoice;
-      if (payload.forcedChoice) round.settled_by = 'admin_override';
-    }
-    this.broadcastAdminFeed(interval);
-    this.emit('SETTINGS_UPDATED', this.settings);
-  }
-
-  updateSettings(payload: { houseCutPercent?: number; adminMode?: GameSettings['adminMode']; marketBotsEnabled?: boolean }) {
+  updateSettings(payload: { houseCutPercent?: number; marketBotsEnabled?: boolean }) {
     if (payload.houseCutPercent !== undefined) {
       this.settings.houseCutPercent = Math.min(Math.max(Number(payload.houseCutPercent), 1.0), 20.0);
     }
-    if (payload.adminMode !== undefined) this.settings.adminMode = payload.adminMode;
     if (payload.marketBotsEnabled !== undefined) this.settings.marketBotsEnabled = payload.marketBotsEnabled;
 
     for (const interval of INTERVALS) {
@@ -546,12 +506,8 @@ export class GameEngine {
     this.emit('SETTINGS_UPDATED', this.settings);
   }
 
-  forceSettleNow(payload: { intervalSeconds?: IntervalSeconds }) {
-    this.settleRound(payload.intervalSeconds || 30);
-  }
-
-  /** Create a player account on first sign-in; existing accounts are left untouched. */
-  ensureUser(id: string, username: string, startingBalance = 1000): User {
+  /** Create a player account on first sign-in at 0 (money arrives through approved deposits); existing accounts are left untouched. */
+  ensureUser(id: string, username: string, startingBalance = 0): User {
     let user = this.users.get(id);
     if (!user) {
       user = { id, username, balance: startingBalance, role: 'player', createdAt: new Date().toISOString() };

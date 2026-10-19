@@ -1,0 +1,457 @@
+/**
+ * /api/deposit — the numbers players pay into (bKash, Nagad, USDT) and their deposit requests.
+ *
+ * The admin lists each receiving number and says how players must pay it: bKash/Nagad numbers
+ * take either Send Money (personal number) or Cash Out (agent/merchant number); USDT takes a
+ * wallet address. A player pays outside the app, then submits the amount and the transaction ID.
+ * Nothing is credited until the admin has found that transaction in their own app and approved
+ * it; approved amounts then wait here until the player's app claims them into its wallet.
+ *
+ *   GET  ?action=accounts                       active numbers, for the deposit sheet
+ *   POST ?action=request  { userId, secret, username, accountId, amount, trxId, sender }
+ *   POST ?action=mine     { userId, secret }    this player's requests and unclaimed credit
+ *   POST ?action=claim    { userId, secret }    take the approved, unclaimed credit, once
+ *   GET  ?action=admin                          header x-admin-key: numbers, requests, totals
+ *   POST ?action=save-account    header x-admin-key  { id?, method, accountNumber, transactionType, instruction, isActive }
+ *   POST ?action=delete-account  header x-admin-key  { id }
+ *   POST ?action=review          header x-admin-key  { id, approve, credit?, note? }
+ *
+ * Withdrawals: the amount leaves the player's server wallet when they ask, and comes back if the
+ * admin rejects it; "paid" means the admin has sent the money and noted their transaction ID.
+ *   POST ?action=withdraw         { userId, secret, username, method, account, amount }
+ *   POST ?action=review-withdraw  header x-admin-key  { id, approve, payoutTrx?, note? }
+ *
+ * A player proves who they are with the same per-account secret the referral service uses; the
+ * first request for an account registers it. Storage: see _store.ts.
+ */
+import { randomUUID } from 'node:crypto';
+import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV, type StorageKind } from './_store.js';
+import { authUser, balancesOf, credit as walletCredit, debit as walletDebit } from './_wallet.js';
+import { bumpStat, getProfile, statsOf, track } from './_users.js';
+
+/** Smallest and largest deposit, in taka. */
+const MIN_DEPOSIT = Number(process.env.DEPOSIT_MIN) || 100;
+const MAX_DEPOSIT = Number(process.env.DEPOSIT_MAX) || 25_000;
+/** Requests one player can have waiting for review at once. */
+const MAX_PENDING = 3;
+const MIN_WITHDRAW = Number(process.env.WITHDRAW_MIN) || 200;
+const MAX_WITHDRAW = Number(process.env.WITHDRAW_MAX) || 25_000;
+/** Withdrawals one player can have waiting at once. */
+const MAX_PENDING_WITHDRAWALS = 2;
+const ADMIN_LIST_SIZE = 200;
+
+export const METHODS = ['bKash', 'Nagad', 'USDT'] as const;
+export type DepositMethod = (typeof METHODS)[number];
+export type TransactionType = 'send_money' | 'cash_out' | 'none';
+
+export interface DepositAccount {
+  id: string;
+  method: DepositMethod;
+  /** Mobile number (bKash/Nagad) or wallet address (USDT). */
+  accountNumber: string;
+  /** How the player must pay this number; always 'none' for USDT. */
+  transactionType: TransactionType;
+  /** Optional note shown to the player, e.g. "Use the app only" or the USDT network. */
+  instruction: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DepositRequest {
+  id: string;
+  userId: string;
+  username: string;
+  accountId: string;
+  /** Copied from the account when the request was made, so later edits don't rewrite history. */
+  method: DepositMethod;
+  transactionType: TransactionType;
+  accountNumber: string;
+  /** Taka the player says they sent. */
+  amount: number;
+  trxId: string;
+  /** Number or address the player paid from. */
+  sender: string;
+  status: 'pending' | 'approved' | 'rejected';
+  /** Taka actually credited on approval (the admin can adjust it, e.g. for fees). */
+  credited: number;
+  note: string;
+  createdAt: string;
+  reviewedAt: string | null;
+}
+
+export interface WithdrawRequest {
+  id: string;
+  userId: string;
+  username: string;
+  method: DepositMethod;
+  /** Number or wallet address to pay. */
+  account: string;
+  amount: number;
+  status: 'pending' | 'paid' | 'rejected';
+  /** The admin's own transaction ID once paid. */
+  payoutTrx: string;
+  note: string;
+  createdAt: string;
+  reviewedAt: string | null;
+}
+
+const K = {
+  accounts: 'dep:accounts',
+  request: (id: string) => `dep:r:${id}`,
+  requests: 'dep:reqs',
+  mine: (userId: string) => `dep:u:${userId}`,
+  trx: (method: string, trx: string) => `dep:trx:${method}:${trx}`,
+  reviewed: (id: string) => `dep:rv:${id}`,
+  secret: (userId: string) => `dep:s:${userId}`,
+  pending: (userId: string) => `dep:p:${userId}`,
+  withdrawal: (id: string) => `wd:r:${id}`,
+  withdrawals: 'wd:reqs',
+  myWithdrawals: (userId: string) => `wd:u:${userId}`,
+  withdrawReviewed: (id: string) => `wd:rv:${id}`,
+};
+
+const parse = <T>(raw: string | null | undefined): T | null => {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+};
+
+const text = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
+
+/** 01XXXXXXXXX from "+880 1X...", "8801X..." or "01X-..."; '' when it isn't a Bangladeshi mobile number. */
+const bdMobile = (v: unknown) => {
+  const digits = String(v ?? '').replace(/\D/g, '').replace(/^88(?=01)/, '');
+  return /^01[3-9]\d{8}$/.test(digits) ? digits : '';
+};
+const walletAddress = (v: unknown) => {
+  const a = String(v ?? '').trim();
+  return /^[A-Za-z0-9]{20,100}$/.test(a) ? a : '';
+};
+const isMobile = (m: DepositMethod) => m !== 'USDT';
+
+/* ------------------------------------------------------------------ results */
+
+type Result = { status: number; body: unknown };
+const ok = (body: unknown): Result => ({ status: 200, body });
+const fail = (status: number, error: string): Result => ({ status, body: { error } });
+
+const limits = () => ({ min: MIN_DEPOSIT, max: MAX_DEPOSIT, withdrawMin: MIN_WITHDRAW, withdrawMax: MAX_WITHDRAW });
+
+/* ------------------------------------------------------------------ accounts */
+
+const readAccounts = async (kv: KV) => parse<DepositAccount[]>(await kv.get(K.accounts)) ?? [];
+
+/** What players see: active numbers only, without bookkeeping fields. */
+const publicAccounts = (all: DepositAccount[]) =>
+  all
+    .filter((a) => a.isActive)
+    .map(({ id, method, accountNumber, transactionType, instruction }) => ({ id, method, accountNumber, transactionType, instruction }));
+
+const saveAccount = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const method = METHODS.find((m) => m === input.method);
+  if (!method) return fail(400, 'Method must be bKash, Nagad or USDT');
+  const accountNumber = isMobile(method) ? bdMobile(input.accountNumber) : walletAddress(input.accountNumber);
+  if (!accountNumber) {
+    return fail(400, isMobile(method) ? 'Enter an 11-digit mobile number starting with 01' : 'Enter a valid wallet address (letters and digits only)');
+  }
+  let transactionType: TransactionType = 'none';
+  if (isMobile(method)) {
+    const t = input.transactionType ?? 'send_money';
+    if (t !== 'send_money' && t !== 'cash_out') return fail(400, 'Transaction type must be Send Money or Cash Out');
+    transactionType = t;
+  }
+
+  const all = await readAccounts(kv);
+  const id = input.id ? String(input.id) : '';
+  const existing = id ? all.find((a) => a.id === id) : undefined;
+  if (id && !existing) return fail(404, 'Number not found');
+  if (all.some((a) => a.id !== id && a.method === method && a.accountNumber === accountNumber)) {
+    return fail(409, `That ${method} number is already listed`);
+  }
+
+  const now = new Date().toISOString();
+  const account: DepositAccount = {
+    id: existing?.id ?? randomUUID(),
+    method,
+    accountNumber,
+    transactionType,
+    instruction: text(input.instruction, 140),
+    isActive: input.isActive === undefined ? (existing?.isActive ?? true) : !!input.isActive,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  const next = existing ? all.map((a) => (a.id === id ? account : a)) : [...all, account];
+  await kv.set(K.accounts, JSON.stringify(next));
+  return ok({ account, accounts: next });
+};
+
+const deleteAccount = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const all = await readAccounts(kv);
+  const next = all.filter((a) => a.id !== String(input.id ?? ''));
+  if (next.length === all.length) return fail(404, 'Number not found');
+  await kv.set(K.accounts, JSON.stringify(next));
+  return ok({ accounts: next });
+};
+
+/* ------------------------------------------------------------------ players */
+
+/** The shared account check (see _wallet.ts); it also honours secrets this service registered before. */
+const authed = (kv: KV, input: Record<string, unknown>) => authUser(kv, input.userId, input.secret);
+
+const readRequests = async (kv: KV, ids: string[]) =>
+  (await kv.mget(ids.map(K.request))).map((raw) => parse<DepositRequest>(raw)).filter((x): x is DepositRequest => !!x);
+
+const myRequests = async (kv: KV, userId: string) => (await readRequests(kv, await kv.lrange(K.mine(userId), -20))).reverse();
+
+const readWithdrawals = async (kv: KV, ids: string[]) =>
+  (await kv.mget(ids.map(K.withdrawal))).map((raw) => parse<WithdrawRequest>(raw)).filter((x): x is WithdrawRequest => !!x);
+
+const myWithdrawals = async (kv: KV, userId: string) => (await readWithdrawals(kv, await kv.lrange(K.myWithdrawals(userId), -20))).reverse();
+
+const mine = async (kv: KV, userId: string) => ({
+  requests: await myRequests(kv, userId),
+  withdrawals: await myWithdrawals(kv, userId),
+  unclaimed: Number(await kv.get(K.pending(userId))) || 0,
+  limits: limits(),
+});
+
+const request = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta): Promise<Result> => {
+  const userId = input.userId as string;
+  const username = text(input.username, 24);
+  if (!username) return fail(400, 'Missing username');
+
+  const account = (await readAccounts(kv)).find((a) => a.id === input.accountId && a.isActive);
+  if (!account) return fail(409, 'That number is no longer taking deposits. Please pick another.');
+
+  const amount = Number(input.amount);
+  if (!Number.isInteger(amount) || amount < MIN_DEPOSIT || amount > MAX_DEPOSIT) {
+    return fail(400, `Deposits must be a whole amount between ৳${MIN_DEPOSIT.toLocaleString()} and ৳${MAX_DEPOSIT.toLocaleString()}`);
+  }
+  const trxId = text(input.trxId, 100).replace(/\s/g, '');
+  if (!/^[A-Za-z0-9]{6,100}$/.test(trxId)) return fail(400, 'Enter the transaction ID from your payment receipt');
+  const sender = isMobile(account.method) ? bdMobile(input.sender) : walletAddress(input.sender) || text(input.sender, 100);
+  if (isMobile(account.method) && !sender) return fail(400, `Enter the ${account.method} number you paid from`);
+
+  const waiting = (await myRequests(kv, userId)).filter((r) => r.status === 'pending').length;
+  if (waiting >= MAX_PENDING) return fail(429, 'You already have deposits waiting for review. Please wait for them to be checked.');
+
+  // One request per transaction, across every player
+  if (!(await kv.setnx(K.trx(account.method, trxId.toUpperCase()), userId))) {
+    return fail(409, 'This transaction ID has already been submitted');
+  }
+
+  const req: DepositRequest = {
+    id: randomUUID(),
+    userId,
+    username,
+    accountId: account.id,
+    method: account.method,
+    transactionType: account.transactionType,
+    accountNumber: account.accountNumber,
+    amount,
+    trxId,
+    sender,
+    status: 'pending',
+    credited: 0,
+    note: '',
+    createdAt: new Date().toISOString(),
+    reviewedAt: null,
+  };
+  await kv.set(K.request(req.id), JSON.stringify(req));
+  await kv.rpush(K.requests, req.id);
+  await kv.rpush(K.mine(userId), req.id);
+  await track(kv, userId, username, 'deposit_request', `${account.method} ৳${amount} · TrxID ${trxId}`, meta);
+  return ok({ request: req, ...(await mine(kv, userId)) });
+};
+
+/* ------------------------------------------------------------------ admin */
+
+const review = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const id = String(input.id ?? '');
+  const req = parse<DepositRequest>(await kv.get(K.request(id)));
+  if (!req) return fail(404, 'Request not found');
+  if (req.status !== 'pending') return fail(409, `This request was already ${req.status}`);
+
+  const approve = input.approve === true;
+  const credit = input.credit === undefined || input.credit === null || input.credit === '' ? req.amount : Number(input.credit);
+  if (approve && !(Number.isInteger(credit) && credit > 0 && credit <= MAX_DEPOSIT * 2)) return fail(400, 'Credit must be a whole amount above 0');
+
+  // Two admins clicking at once: only the first decision counts
+  if (!(await kv.setnx(K.reviewed(id), approve ? 'approved' : 'rejected'))) return fail(409, 'This request was just reviewed');
+
+  const done: DepositRequest = {
+    ...req,
+    status: approve ? 'approved' : 'rejected',
+    credited: approve ? credit : 0,
+    note: text(input.note, 140),
+    reviewedAt: new Date().toISOString(),
+  };
+  await kv.set(K.request(id), JSON.stringify(done));
+  if (approve) {
+    await walletCredit(kv, req.userId, credit, 'deposit', req.id, `${req.method} TrxID ${req.trxId}`);
+    await bumpStat(kv, req.userId, 'deposited', credit * 100);
+    // Only tells the app to announce it; the money is already in the wallet
+    await kv.incrby(K.pending(req.userId), credit);
+    await track(kv, req.userId, req.username, 'deposit_approved', `${req.method} ৳${credit} credited · TrxID ${req.trxId}`);
+  } else {
+    // A rejected transaction ID can be submitted again (e.g. after a typo in the amount)
+    await kv.del(K.trx(req.method, req.trxId.toUpperCase()));
+    await track(kv, req.userId, req.username, 'deposit_rejected', `${req.method} ৳${req.amount}${done.note ? ` · ${done.note}` : ''}`);
+  }
+  return ok({ request: done });
+};
+
+const withdraw = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta): Promise<Result> => {
+  const userId = input.userId as string;
+  const username = text(input.username, 24);
+  if (!username) return fail(400, 'Missing username');
+  const method = METHODS.find((m) => m === input.method);
+  if (!method) return fail(400, 'Choose bKash, Nagad or USDT');
+  const account = isMobile(method) ? bdMobile(input.account) : walletAddress(input.account);
+  if (!account) return fail(400, isMobile(method) ? `Enter your 11-digit ${method} number` : 'Enter a valid USDT wallet address');
+  const amount = Number(input.amount);
+  if (!Number.isInteger(amount) || amount < MIN_WITHDRAW || amount > MAX_WITHDRAW) {
+    return fail(400, `Withdrawals must be a whole amount between ৳${MIN_WITHDRAW.toLocaleString()} and ৳${MAX_WITHDRAW.toLocaleString()}`);
+  }
+  const waiting = (await myWithdrawals(kv, userId)).filter((w) => w.status === 'pending').length;
+  if (waiting >= MAX_PENDING_WITHDRAWALS) return fail(429, 'You already have withdrawals waiting. Please wait for them to be paid.');
+
+  const id = randomUUID();
+  // The money leaves the wallet now, so it can't be bet or withdrawn twice while waiting
+  const balance = await walletDebit(kv, userId, amount, 'withdraw', id, `${method} ${account}`);
+  if (balance === null) return fail(409, 'Not enough balance for this withdrawal');
+
+  const w: WithdrawRequest = { id, userId, username, method, account, amount, status: 'pending', payoutTrx: '', note: '', createdAt: new Date().toISOString(), reviewedAt: null };
+  await kv.set(K.withdrawal(id), JSON.stringify(w));
+  await kv.rpush(K.withdrawals, id);
+  await kv.rpush(K.myWithdrawals(userId), id);
+  await track(kv, userId, username, 'withdraw_request', `${method} ৳${amount} to ${account}`, meta);
+  return ok({ withdrawal: w, balance, ...(await mine(kv, userId)) });
+};
+
+const reviewWithdraw = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const id = String(input.id ?? '');
+  const w = parse<WithdrawRequest>(await kv.get(K.withdrawal(id)));
+  if (!w) return fail(404, 'Withdrawal not found');
+  if (w.status !== 'pending') return fail(409, `This withdrawal was already ${w.status}`);
+  const approve = input.approve === true;
+  const payoutTrx = text(input.payoutTrx, 100);
+  if (approve && !payoutTrx) return fail(400, 'Enter the transaction ID of the payment you sent');
+  if (!(await kv.setnx(K.withdrawReviewed(id), approve ? 'paid' : 'rejected'))) return fail(409, 'This withdrawal was just reviewed');
+
+  const done: WithdrawRequest = { ...w, status: approve ? 'paid' : 'rejected', payoutTrx: approve ? payoutTrx : '', note: text(input.note, 140), reviewedAt: new Date().toISOString() };
+  await kv.set(K.withdrawal(id), JSON.stringify(done));
+  if (approve) {
+    await bumpStat(kv, w.userId, 'withdrawn', w.amount * 100);
+    await track(kv, w.userId, w.username, 'withdraw_paid', `${w.method} ৳${w.amount} paid · TrxID ${payoutTrx}`);
+  } else {
+    await walletCredit(kv, w.userId, w.amount, 'withdraw_refund', id, done.note || 'Withdrawal rejected');
+    await track(kv, w.userId, w.username, 'withdraw_rejected', `${w.method} ৳${w.amount} returned to wallet${done.note ? ` · ${done.note}` : ''}`);
+  }
+  return ok({ withdrawal: done });
+};
+
+/** What the admin needs to judge a request: the player's server-side money history. */
+const snapshots = async (kv: KV, userIds: string[]) => {
+  const ids = [...new Set(userIds)];
+  const [stats, balances, profiles] = await Promise.all([statsOf(kv, ids), balancesOf(kv, ids), Promise.all(ids.map((id) => getProfile(kv, id)))]);
+  return Object.fromEntries(
+    ids.map((id, i) => [id, { ...stats[i], balance: balances[i], status: profiles[i]?.status ?? 'active', lastIp: profiles[i]?.lastIp ?? '' }])
+  );
+};
+
+const admin = async (kv: KV, kind: StorageKind): Promise<Result> => {
+  const [accounts, ids, wIds] = await Promise.all([readAccounts(kv), kv.lrange(K.requests, -ADMIN_LIST_SIZE), kv.lrange(K.withdrawals, -ADMIN_LIST_SIZE)]);
+  const requests = (await readRequests(kv, ids)).reverse();
+  const withdrawals = (await readWithdrawals(kv, wIds)).reverse();
+  const players = await snapshots(kv, [...requests.filter((r) => r.status === 'pending'), ...withdrawals.filter((w) => w.status === 'pending')].map((r) => r.userId));
+  const sum = (rows: DepositRequest[], f: (r: DepositRequest) => number) => rows.reduce((s, r) => s + f(r), 0);
+  const pending = requests.filter((r) => r.status === 'pending');
+  const approved = requests.filter((r) => r.status === 'approved');
+  return ok({
+    storage: kind,
+    storageProblem: storageProblem(),
+    protected: adminProtected(),
+    limits: limits(),
+    accounts,
+    requests,
+    withdrawals,
+    players,
+    withdrawTotals: {
+      pending: withdrawals.filter((w) => w.status === 'pending').length,
+      pendingAmount: withdrawals.filter((w) => w.status === 'pending').reduce((s, w) => s + w.amount, 0),
+      paid: withdrawals.filter((w) => w.status === 'paid').length,
+      paidAmount: withdrawals.filter((w) => w.status === 'paid').reduce((s, w) => s + w.amount, 0),
+    },
+    totals: {
+      pending: pending.length,
+      pendingAmount: sum(pending, (r) => r.amount),
+      approved: approved.length,
+      approvedAmount: sum(approved, (r) => r.credited),
+      rejected: requests.length - pending.length - approved.length,
+    },
+  });
+};
+
+/** Shared by the Vercel Function below and server.ts. */
+export async function handleDeposit(
+  method: string,
+  action: string,
+  input: Record<string, unknown>,
+  adminKey?: string | null,
+  meta: ClientMeta = { ip: '', country: '', device: '' }
+): Promise<Result> {
+  const { kv, kind } = getStore();
+  try {
+    if (['admin', 'save-account', 'delete-account', 'review', 'review-withdraw'].includes(action)) {
+      if (!isAdmin(adminKey)) return fail(401, adminDenied());
+      if (method === 'GET' && action === 'admin') return admin(kv, kind);
+      // Saved numbers and requests would vanish or go unseen by the next request
+      const problem = storageProblem();
+      if (method !== 'POST') return fail(405, 'Use POST');
+      if (problem) return fail(503, problem);
+      if (action === 'save-account') return saveAccount(kv, input);
+      if (action === 'delete-account') return deleteAccount(kv, input);
+      if (action === 'review-withdraw') return reviewWithdraw(kv, input);
+      return review(kv, input);
+    }
+
+    const problem = storageProblem();
+    if (problem) return fail(503, 'Deposits are not open yet. Please check back soon.');
+    if (method === 'GET' && action === 'accounts') return ok({ accounts: publicAccounts(await readAccounts(kv)), limits: limits() });
+    if (method === 'POST' && ['request', 'withdraw', 'mine', 'claim'].includes(action)) {
+      if (!(await authed(kv, input))) return fail(403, 'Account mismatch');
+      const userId = input.userId as string;
+      if (action === 'request' || action === 'withdraw') {
+        if ((await getProfile(kv, userId))?.status === 'blocked') return fail(403, 'Your account is suspended. Please contact customer service.');
+        return action === 'request' ? request(kv, input, meta) : withdraw(kv, input, meta);
+      }
+      if (action === 'mine') return ok(await mine(kv, userId));
+      const amount = Number(await kv.getdel(K.pending(userId))) || 0;
+      return ok({ amount, ...(await mine(kv, userId)) });
+    }
+    return fail(400, 'Unknown action');
+  } catch (err) {
+    console.error('[deposit]', err);
+    return fail(500, 'Deposit service unavailable');
+  }
+}
+
+const respond = async (request: Request, input: Record<string, unknown>) => {
+  const url = new URL(request.url);
+  const r = await handleDeposit(request.method, url.searchParams.get('action') || '', input, request.headers.get('x-admin-key'), metaFrom((n) => request.headers.get(n)));
+  return Response.json(r.body, { status: r.status, headers: { 'Cache-Control': 'no-store' } });
+};
+
+export function GET(request: Request) {
+  return respond(request, Object.fromEntries(new URL(request.url).searchParams));
+}
+
+export async function POST(request: Request) {
+  const body = await request.json().catch(() => ({}));
+  return respond(request, body && typeof body === 'object' ? body : {});
+}

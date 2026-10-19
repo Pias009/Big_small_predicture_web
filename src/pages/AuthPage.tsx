@@ -101,13 +101,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
       try {
         inviteCode = (await referralApi.check(invite)).code;
       } catch (err) {
-        setBusy(false);
-        return setErrors({
-          invite:
-            err instanceof ReferralError && err.status === 404
-              ? 'Invite code not found'
-              : "Couldn't check the invite code. Try again, or clear it to sign up without one.",
-        });
+        if (err instanceof ReferralError && err.status === 404) {
+          setBusy(false);
+          return setErrors({ invite: 'Invite code not found' });
+        }
+        // Service unreachable: sign up anyway and keep the code; the app links the accounts and
+        // pays the bonuses once the referral service answers (an invalid code is dropped then)
+        inviteCode = invite;
       }
     }
     const result = isRegister

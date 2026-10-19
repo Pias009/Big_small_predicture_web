@@ -6,13 +6,20 @@
  * Periods are the same wall-clock periods as /api/draw and results come from drawDigit, so the
  * server works out payouts and house profit itself; browsers only send their bets.
  *
- *   POST ?action=bet    { id, userId, username, interval, roundId, choice, amount }
+ *   POST ?action=bet    { id, userId, secret, username, interval, roundId, choice, amount }   debits the wallet
  *   GET  ?action=board&interval=30[&uid=USER]   live board (uid marks the player online)
  *   GET  ?action=admin&interval=30   header x-admin-key: board, stats, liability, settled rounds
+ *   POST ?action=settings  header x-admin-key  { interval?, paused?, maxStake?, payoutCap? }
+ *
+ * The admin can pause a table, cap a single stake and cap what one period can pay out (bets that
+ * would push the worst case over the cap are refused). Results can't be changed: they come from
+ * the draw, the same for everyone.
  */
-import { adminProtected, getStore, isAdmin, type KV } from './_store.js';
+import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV } from './_store.js';
+import { authUser, balanceOf, credit, debit } from './_wallet.js';
+import { accrueAgent, bumpStat, getProfile, track, U } from './_users.js';
 import { drawDigit, drawSecret } from './draw.js';
-import { maskName, payoutFor, summarize, type LiveBet, type LiveBoard, type StoredBet } from '../src/live/board.js';
+import { maskName, payoutFor, summarize, type LiveBet, type LiveBoard, type StoredBet, type TableSettings } from '../src/live/board.js';
 
 const INTERVALS = [30, 60, 180, 300] as const;
 type Interval = (typeof INTERVALS)[number];
@@ -20,6 +27,9 @@ type Interval = (typeof INTERVALS)[number];
 const ACCEPT_UNTIL_SECONDS = 3;
 const ONLINE_WINDOW_MS = 30_000;
 const BOARD_CACHE_SECONDS = 2;
+/** Bets are kept long enough to pay a winner who comes back days later; settled markers outlive them. */
+const BETS_TTL_SECONDS = 7 * 86_400;
+const SETTLED_TTL_SECONDS = 30 * 86_400;
 const FEED_SIZE = 40;
 const PICK = /^(BIG|SMALL|GREEN|RED|VIOLET|N[0-9])$/;
 
@@ -33,7 +43,21 @@ const K = {
   volume: 'live:volume', // cents
   count: 'live:count',
   profit: 'live:profit', // cents
+  settings: 'live:settings',
 };
+
+const DEFAULT_SETTINGS: TableSettings = { paused: {}, maxStake: null, payoutCap: null };
+
+const readSettings = async (kv: KV): Promise<TableSettings> => {
+  try {
+    return { ...DEFAULT_SETTINGS, ...JSON.parse((await kv.get(K.settings)) || '{}') };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+};
+
+/** Worst payout over every possible draw. */
+const worstPayout = (bets: Pick<LiveBet, 'choice' | 'amount'>[]) => Math.max(...Array.from({ length: 10 }, (_, d) => payoutFor(bets, d)));
 
 const period = (interval: number, now = Date.now()) => {
   const len = interval * 1000;
@@ -73,11 +97,18 @@ export interface AuditRow {
   profit: number;
 }
 
-/** Book a finished period's result into the running totals, once. */
+/** Pay a finished period's winners into their wallets and book the house result, exactly once. */
 const settle = async (kv: KV, interval: Interval, startMs: number, bets: StoredBet[], digit: number) => {
   if (!bets.length) return;
   const roundId = `${interval}-${startMs}`;
-  if (!(await kv.setnx(K.settled(roundId), '1', 86_400))) return;
+  if (!(await kv.setnx(K.settled(roundId), '1', SETTLED_TTL_SECONDS))) return;
+  for (const b of bets) {
+    const won = payoutFor([b], digit);
+    if (won > 0) {
+      await credit(kv, b.userId, won, 'win', roundId, `${b.choice} on ${digit}`);
+      await bumpStat(kv, b.userId, 'won', Math.round(won * 100));
+    }
+  }
   const totals = summarize(bets);
   const paidOut = payoutFor(bets, digit);
   const profit = Math.round((totals.amount - paidOut) * 100) / 100;
@@ -87,13 +118,44 @@ const settle = async (kv: KV, interval: Interval, startMs: number, bets: StoredB
   await kv.ltrim(K.audit(interval), 0, 19);
 };
 
+/** Settle one finished round from its id (`<interval>-<startMs>`); a no-op if it already was. */
+const settleRound = async (kv: KV, roundId: string) => {
+  const [i, start] = roundId.split('-').map(Number);
+  const interval = parseInterval(i);
+  if (!interval || !(start + interval * 1000 <= Date.now())) return;
+  if (await kv.get(K.settled(roundId))) return;
+  await settle(kv, interval, start, parseBets(await kv.lrange(K.bets(roundId))), drawDigit(drawSecret(), interval, start));
+};
+
+/** Settle every finished round this player has bets in, so a wallet read always includes their wins. */
+export const settleOpenRounds = async (kv: KV, userId: string) => {
+  const open = [...new Set(await kv.lrange(U.open(userId)))];
+  const now = Date.now();
+  const recent = open.filter((id) => Number(id.split('-')[1]) > now - 6 * 86_400_000);
+  for (const id of recent) await settleRound(kv, id);
+  // Keep only rounds that are still running
+  const running = recent.filter((id) => {
+    const [i, start] = id.split('-').map(Number);
+    return start + i * 1000 > now;
+  });
+  if (running.length !== open.length) {
+    await kv.del(U.open(userId));
+    for (const id of running) await kv.rpush(U.open(userId), id);
+  }
+};
+
 const buildBoard = async (kv: KV, interval: Interval): Promise<LiveBoard> => {
   const p = period(interval);
   const cached = await kv.get(K.board(p.id));
   if (cached) return JSON.parse(cached);
 
   await kv.zremrangebyscore(K.online, 0, Date.now() - ONLINE_WINDOW_MS);
-  const [current, previous, online] = await Promise.all([kv.lrange(K.bets(p.id)), kv.lrange(K.bets(p.prevId)), kv.zcard(K.online)]);
+  const [current, previous, online, settings] = await Promise.all([
+    kv.lrange(K.bets(p.id)),
+    kv.lrange(K.bets(p.prevId)),
+    kv.zcard(K.online),
+    readSettings(kv),
+  ]);
   const bets = parseBets(current);
   const prevBets = parseBets(previous);
   const digit = drawDigit(drawSecret(), interval, p.prevStart);
@@ -103,6 +165,7 @@ const buildBoard = async (kv: KV, interval: Interval): Promise<LiveBoard> => {
     interval,
     roundId: p.id,
     online,
+    table: { paused: !!settings.paused[interval], maxStake: settings.maxStake },
     bets: bets.slice(-FEED_SIZE).reverse().map(toPublic),
     totals: summarize(bets),
     last: prevBets.length
@@ -123,7 +186,7 @@ type Result = { status: number; body: unknown };
 const ok = (body: unknown): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
 
-const placeBet = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta): Promise<Result> => {
   const interval = parseInterval(input.interval);
   const id = String(input.id ?? '');
   const userId = String(input.userId ?? '');
@@ -133,19 +196,51 @@ const placeBet = async (kv: KV, input: Record<string, unknown>): Promise<Result>
   if (!interval || !/^[\w-]{6,64}$/.test(id) || !/^[\w-]{4,64}$/.test(userId) || !name) return fail(400, 'Missing bet details');
   if (!PICK.test(choice)) return fail(400, 'Unknown pick');
   if (!(amount > 0 && amount <= 1_000_000)) return fail(400, 'Invalid amount');
+  if (!(await authUser(kv, userId, input.secret))) return fail(403, 'Please log in again');
 
   const now = Date.now();
   const p = period(interval, now);
   if (input.roundId !== p.id) return fail(409, 'That period has ended');
   if (p.end - now <= ACCEPT_UNTIL_SECONDS * 1000) return fail(409, 'Betting is closed for this period');
+
+  const profile = await getProfile(kv, userId);
+  if (profile?.status === 'blocked') return fail(403, 'Your account is suspended. Please contact customer service.');
+  const settings = await readSettings(kv);
+  if (settings.paused[interval]) return fail(409, 'Betting on this table is paused. Please try again later.');
+  if (settings.maxStake && amount > settings.maxStake) return fail(409, `The maximum bet is ৳${settings.maxStake.toLocaleString()}`);
+  if (settings.payoutCap) {
+    const placed = parseBets(await kv.lrange(K.bets(p.id)));
+    if (worstPayout([...placed, { choice: choice as StoredBet['choice'], amount }]) > settings.payoutCap) {
+      return fail(409, 'This period is full. Please bet on the next one.');
+    }
+  }
   // Retries of the same bet are ignored
-  if (!(await kv.setnx(K.betId(id), '1', 3600))) return ok({ duplicate: true });
+  if (!(await kv.setnx(K.betId(id), '1', 3600))) return ok({ duplicate: true, balance: await balanceOf(kv, userId) });
+
+  const balance = await debit(kv, userId, amount, 'bet', p.id, choice);
+  if (balance === null) {
+    await kv.del(K.betId(id));
+    return fail(409, 'Not enough balance. Please deposit to keep playing.');
+  }
 
   const bet: StoredBet = { id, userId, name, choice: choice as StoredBet['choice'], amount, at: now };
   await kv.rpush(K.bets(p.id), JSON.stringify(bet));
-  await kv.expire(K.bets(p.id), interval * 2 + 3600);
-  await Promise.all([kv.incrby(K.volume, amount * 100), kv.incrby(K.count, 1), kv.zadd(K.online, now, userId), kv.del(K.board(p.id))]);
-  return ok({ accepted: true });
+  await kv.expire(K.bets(p.id), BETS_TTL_SECONDS);
+  await kv.rpush(U.open(userId), p.id);
+  const stake = Math.round(amount * 100);
+  await Promise.all([
+    kv.incrby(K.volume, stake),
+    kv.incrby(K.count, 1),
+    kv.zadd(K.online, now, userId),
+    kv.del(K.board(p.id)),
+    bumpStat(kv, userId, 'bets', 1),
+    bumpStat(kv, userId, 'staked', stake),
+    profile ? accrueAgent(kv, profile, stake) : null,
+    track(kv, userId, name, 'bet', `${choice} ৳${amount} · ${interval}s`, meta),
+  ]);
+  // Pay this player's earlier rounds now rather than on the next poll
+  await settleOpenRounds(kv, userId);
+  return ok({ accepted: true, balance: await balanceOf(kv, userId) });
 };
 
 const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> => {
@@ -163,6 +258,7 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
   const payouts = Array.from({ length: 10 }, (_, d) => payoutFor(bets, d));
   const liabilityBig = Math.max(...payouts.slice(5));
   const liabilitySmall = Math.max(...payouts.slice(0, 5));
+  const settings = await readSettings(kv);
   const pool = board.totals.amount;
   const audit = audits
     .flat()
@@ -171,7 +267,9 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
     .slice(0, 40);
   return ok({
     storage: kind,
+    storageProblem: storageProblem(),
     protected: adminProtected(),
+    settings,
     board,
     stats: {
       totalVolume: (Number(volume) || 0) / 100,
@@ -189,11 +287,45 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
   });
 };
 
+const updateSettings = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const settings = await readSettings(kv);
+  const interval = parseInterval(input.interval);
+  if (typeof input.paused === 'boolean') {
+    if (!interval) return fail(400, 'interval must be 30, 60, 180 or 300');
+    settings.paused = { ...settings.paused, [interval]: input.paused };
+  }
+  // A number sets the limit; null or 0 removes it
+  const limit = (v: unknown, max: number) => {
+    if (v === null || v === 0 || v === '') return null;
+    const n = Math.floor(Number(v));
+    return n >= 1 && n <= max ? n : undefined;
+  };
+  if ('maxStake' in input) {
+    const v = limit(input.maxStake, 10_000_000);
+    if (v === undefined) return fail(400, 'Max stake must be between 1 and 10,000,000');
+    settings.maxStake = v;
+  }
+  if ('payoutCap' in input) {
+    const v = limit(input.payoutCap, 1_000_000_000);
+    if (v === undefined) return fail(400, 'Payout cap must be between 1 and 1,000,000,000');
+    settings.payoutCap = v;
+  }
+  await kv.set(K.settings, JSON.stringify(settings));
+  // Boards cache the table state; drop them so players see the change on their next poll
+  await Promise.all(INTERVALS.map((i) => kv.del(K.board(period(i).id))));
+  return ok(settings);
+};
+
 /** Shared by the Vercel Function below and server.ts. */
-export async function handleLive(method: string, action: string, input: Record<string, unknown>, adminKey?: string | null): Promise<Result> {
+export async function handleLive(method: string, action: string, input: Record<string, unknown>, adminKey?: string | null, meta: ClientMeta = { ip: '', country: '', device: '' }): Promise<Result> {
   const { kv, kind } = getStore();
   try {
-    if (method === 'POST' && action === 'bet') return placeBet(kv, input);
+    if (method === 'POST' && action === 'bet') {
+      // Wallets kept in one instance's memory would hand out money that doesn't exist
+      if (storageProblem()) return fail(503, 'Betting is not open yet. Please check back soon.');
+      return placeBet(kv, input, meta);
+    }
+    if (method === 'POST' && action === 'settings') return isAdmin(adminKey) ? updateSettings(kv, input) : fail(401, adminDenied());
     const interval = parseInterval(input.interval);
     if (method === 'GET' && action === 'board') {
       if (!interval) return fail(400, 'interval must be 30, 60, 180 or 300');
@@ -202,7 +334,7 @@ export async function handleLive(method: string, action: string, input: Record<s
       return ok(await buildBoard(kv, interval));
     }
     if (method === 'GET' && action === 'admin') {
-      if (!isAdmin(adminKey)) return fail(401, 'Admin key required');
+      if (!isAdmin(adminKey)) return fail(401, adminDenied());
       if (!interval) return fail(400, 'interval must be 30, 60, 180 or 300');
       return admin(kv, interval, kind);
     }
@@ -215,7 +347,7 @@ export async function handleLive(method: string, action: string, input: Record<s
 
 const respond = async (request: Request, input: Record<string, unknown>) => {
   const url = new URL(request.url);
-  const r = await handleLive(request.method, url.searchParams.get('action') || '', input, request.headers.get('x-admin-key'));
+  const r = await handleLive(request.method, url.searchParams.get('action') || '', input, request.headers.get('x-admin-key'), metaFrom((n) => request.headers.get(n)));
   return Response.json(r.body, { status: r.status, headers: { 'Cache-Control': 'no-store' } });
 };
 

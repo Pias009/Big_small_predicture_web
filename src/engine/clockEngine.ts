@@ -297,7 +297,8 @@ export class ClockEngine {
     return Array.from(this.users.values());
   }
 
-  ensureUser(id: string, username: string, startingBalance = 1000): User {
+  /** New players start at 0: money only arrives through approved deposits (and referral bonuses). */
+  ensureUser(id: string, username: string, startingBalance = 0): User {
     let user = this.users.get(id);
     if (!user) {
       user = { id, username, balance: startingBalance, role: 'player', createdAt: new Date().toISOString() };
@@ -307,15 +308,16 @@ export class ClockEngine {
     return user;
   }
 
-  topUp(userId: string, amount: number): User | null {
+  /** Mirror the server wallet (api/_wallet.ts), which is the only balance that counts. */
+  setBalance(userId: string, balance: number): User | null {
     const user = this.users.get(userId);
     if (!user) return null;
-    user.balance = Number((user.balance + (Number(amount) || 1000)).toFixed(2));
+    user.balance = Number(balance.toFixed(2));
     this.emit('USER_UPDATED', user);
     return user;
   }
 
-  placeBet(payload: { userId: string; intervalSeconds?: IntervalSeconds; choice: BetPick; amount: number }): PlaceBetResult {
+  placeBet(payload: { userId: string; intervalSeconds?: IntervalSeconds; choice: BetPick; amount: number; betId?: string }): PlaceBetResult {
     const user = this.users.get(payload.userId);
     if (!user) return { ok: false, message: 'User account not found' };
     const amount = Number(payload.amount);
@@ -332,7 +334,8 @@ export class ClockEngine {
 
     user.balance = Number((user.balance - amount).toFixed(2));
     const bet: Bet = {
-      id: uid(),
+      // The app may have already registered this id with the live table
+      id: payload.betId || uid(),
       round_id: round.id,
       user_id: user.id,
       username: user.username,

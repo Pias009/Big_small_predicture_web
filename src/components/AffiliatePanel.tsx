@@ -113,7 +113,10 @@ export const AffiliatePanel: React.FC = () => {
       {data?.storage === 'memory' && (
         <p className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-950/30 p-3 text-sm text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          Referrals aren't being saved. Connect Upstash Redis to this Vercel project (it sets KV_REST_API_URL and KV_REST_API_TOKEN) and redeploy.
+          <span>
+            Invite codes can't work yet: {data.storageProblem ?? 'no database is connected.'} New sign-ups keep their invite code and are linked
+            automatically once it's connected.
+          </span>
         </p>
       )}
       {data && !data.protected && (
@@ -145,7 +148,7 @@ export const AffiliatePanel: React.FC = () => {
           <div>
             <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">Affiliates</h4>
             <div className="overflow-x-auto">
-              <table className="w-full text-left font-mono text-xs">
+              <table className="w-full min-w-[640px] text-left font-mono text-xs">
                 <thead>
                   <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
                     <th className="pb-2.5">User</th>
@@ -184,7 +187,7 @@ export const AffiliatePanel: React.FC = () => {
           <div>
             <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">Referred sign-ups</h4>
             <div className="overflow-x-auto">
-              <table className="w-full text-left font-mono text-xs">
+              <table className="w-full min-w-[640px] text-left font-mono text-xs">
                 <thead>
                   <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
                     <th className="pb-2.5">New user</th>

@@ -1,0 +1,200 @@
+/**
+ * Player records shared by the API routes: profile and status (blocked, agent), the activity trail
+ * the admin sees as footprints, running totals per player, and agent commission.
+ */
+import type { ClientMeta, KV } from './_store.js';
+
+export type UserStatus = 'active' | 'blocked';
+export type UserRole = 'player' | 'agent';
+
+export interface UserProfile {
+  userId: string;
+  username: string;
+  /** Masked phone or email. */
+  contact: string;
+  createdAt: string;
+  lastSeenAt: string;
+  lastIp: string;
+  lastCountry: string;
+  lastDevice: string;
+  status: UserStatus;
+  blockReason: string;
+  role: UserRole;
+  /** Agent commission, percent of their players' stakes. */
+  agentRate: number;
+  /** The player whose invite code they joined with. */
+  referredBy: string | null;
+  /** Admin-only note. */
+  note: string;
+}
+
+export type FootprintType =
+  | 'register'
+  | 'login'
+  | 'visit'
+  | 'bet'
+  | 'deposit_request'
+  | 'deposit_approved'
+  | 'deposit_rejected'
+  | 'withdraw_request'
+  | 'withdraw_paid'
+  | 'withdraw_rejected'
+  | 'referral'
+  | 'adjust'
+  | 'blocked'
+  | 'unblocked'
+  | 'role';
+
+export interface Footprint {
+  at: number;
+  userId: string;
+  username: string;
+  type: FootprintType;
+  detail: string;
+  ip: string;
+  country: string;
+  device: string;
+}
+
+/** Running totals in cents. */
+export const STAT_KEYS = ['bets', 'staked', 'won', 'deposited', 'withdrawn'] as const;
+export type StatKey = (typeof STAT_KEYS)[number];
+export type UserStats = Record<StatKey, number>;
+
+export const U = {
+  profile: (id: string) => `usr:${id}`,
+  all: 'usr:all',
+  footprints: (id: string) => `usr:fp:${id}`,
+  feed: 'usr:fp:all',
+  stat: (id: string, k: StatKey) => `usr:st:${id}:${k}`,
+  /** Accounts seen on one IP, for spotting multi-accounting. */
+  ip: (ip: string) => `usr:ip:${ip}`,
+  /** Rounds this player has unsettled bets in. */
+  open: (id: string) => `usr:open:${id}`,
+  agentVolume: (id: string) => `agt:vol:${id}`,
+  agentDue: (id: string) => `agt:due:${id}`,
+  agentPaid: (id: string) => `agt:paid:${id}`,
+};
+
+const parse = <T>(raw: string | null | undefined): T | null => {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+};
+
+export const getProfile = async (kv: KV, userId: string) => parse<UserProfile>(await kv.get(U.profile(userId)));
+
+export const getProfiles = async (kv: KV, userIds: string[]) =>
+  (await kv.mget(userIds.map(U.profile))).map((r) => parse<UserProfile>(r)).filter((x): x is UserProfile => !!x);
+
+export const saveProfile = (kv: KV, p: UserProfile) => kv.set(U.profile(p.userId), JSON.stringify(p));
+
+/** Create the profile on first sight; afterwards refresh name and last-seen details. */
+export interface Touched {
+  profile: UserProfile;
+  created: boolean;
+  previous: UserProfile | null;
+}
+
+export const touchProfile = async (kv: KV, input: { userId: string; username: string; contact: string }, meta: ClientMeta): Promise<Touched> => {
+  const now = new Date().toISOString();
+  const existing = await getProfile(kv, input.userId);
+  if (existing) {
+    const next: UserProfile = {
+      ...existing,
+      username: input.username || existing.username,
+      contact: input.contact || existing.contact,
+      lastSeenAt: now,
+      lastIp: meta.ip,
+      lastCountry: meta.country,
+      lastDevice: meta.device,
+    };
+    await saveProfile(kv, next);
+    if (meta.ip !== existing.lastIp) await rememberIp(kv, input.userId, meta.ip);
+    return { profile: next, created: false, previous: existing };
+  }
+  const member = parse<{ referredBy?: string | null }>(await kv.get(`ref:m:${input.userId}`));
+  const profile: UserProfile = {
+    userId: input.userId,
+    username: input.username,
+    contact: input.contact,
+    createdAt: now,
+    lastSeenAt: now,
+    lastIp: meta.ip,
+    lastCountry: meta.country,
+    lastDevice: meta.device,
+    status: 'active',
+    blockReason: '',
+    role: 'player',
+    agentRate: 0,
+    referredBy: member?.referredBy ?? null,
+    note: '',
+  };
+  // Only the first writer adds the account to the list
+  if (await kv.setnx(U.profile(input.userId), JSON.stringify(profile))) {
+    await kv.rpush(U.all, input.userId);
+    await rememberIp(kv, input.userId, meta.ip);
+    return { profile, created: true, previous: null };
+  }
+  return touchProfile(kv, input, meta);
+};
+
+const rememberIp = async (kv: KV, userId: string, ip: string) => {
+  if (!ip || ip === 'unknown') return;
+  const seen = await kv.lrange(U.ip(ip));
+  if (!seen.includes(userId)) {
+    await kv.rpush(U.ip(ip), userId);
+    await kv.expire(U.ip(ip), 60 * 60 * 24 * 90);
+  }
+};
+
+export const accountsOnIp = (kv: KV, ip: string) => kv.lrange(U.ip(ip));
+
+const NOISY: FootprintType[] = ['bet', 'visit'];
+
+/** Add to the player's trail; everything except bets and visits also goes to the admin's feed. */
+export const track = async (kv: KV, userId: string, username: string, type: FootprintType, detail: string, meta?: Partial<ClientMeta>) => {
+  const fp: Footprint = { at: Date.now(), userId, username, type, detail, ip: meta?.ip ?? '', country: meta?.country ?? '', device: meta?.device ?? '' };
+  const row = JSON.stringify(fp);
+  await kv.lpush(U.footprints(userId), row);
+  await kv.ltrim(U.footprints(userId), 0, 199);
+  if (!NOISY.includes(type)) {
+    await kv.lpush(U.feed, row);
+    await kv.ltrim(U.feed, 0, 499);
+  }
+};
+
+export const footprintsOf = async (kv: KV, userId: string, count = 100) =>
+  (await kv.lrange(U.footprints(userId), 0, count - 1)).map((r) => parse<Footprint>(r)).filter((x): x is Footprint => !!x);
+
+export const footprintFeed = async (kv: KV, count = 300) =>
+  (await kv.lrange(U.feed, 0, count - 1)).map((r) => parse<Footprint>(r)).filter((x): x is Footprint => !!x);
+
+export const bumpStat = (kv: KV, userId: string, key: StatKey, amountCents: number) => kv.incrby(U.stat(userId, key), amountCents);
+
+/** Totals for each player, in taka (bets as a count). */
+export const statsOf = async (kv: KV, userIds: string[]): Promise<UserStats[]> => {
+  const raw = await kv.mget(userIds.flatMap((id) => STAT_KEYS.map((k) => U.stat(id, k))));
+  return userIds.map((_, i) => {
+    const row = {} as UserStats;
+    STAT_KEYS.forEach((k, j) => {
+      const v = Number(raw[i * STAT_KEYS.length + j]) || 0;
+      row[k] = k === 'bets' ? v : v / 100;
+    });
+    return row;
+  });
+};
+
+export const allUserIds = (kv: KV) => kv.lrange(U.all);
+
+/** Book an agent's commission on one of their players' stakes. */
+export const accrueAgent = async (kv: KV, player: UserProfile, stakeCents: number) => {
+  if (!player.referredBy) return;
+  const agent = await getProfile(kv, player.referredBy);
+  if (!agent || agent.role !== 'agent' || agent.status !== 'active' || !(agent.agentRate > 0)) return;
+  await kv.incrby(U.agentVolume(agent.userId), stakeCents);
+  await kv.incrby(U.agentDue(agent.userId), Math.floor((stakeCents * agent.agentRate) / 100));
+};

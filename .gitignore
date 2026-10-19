@@ -9,3 +9,6 @@ coverage/
 
 # Referral store for the Node server
 data/
+
+# Output of npm run sim
+sim/results/

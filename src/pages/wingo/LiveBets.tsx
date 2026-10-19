@@ -48,6 +48,12 @@ export const LiveBets: React.FC<{ board: LiveBoard | null; myBetIds: Set<string>
         </span>
       </div>
 
+      {board?.table?.paused && (
+        <p role="status" className="mx-4 mb-2 rounded-xl bg-red-500/15 px-3 py-2 text-sm font-semibold text-red-400">
+          Betting on this table is paused right now. Please try again later.
+        </p>
+      )}
+
       <div className="px-4">
         <p className="text-sm text-ink-mute">
           This period: <b className="text-ink">{t?.players ?? 0}</b> {t?.players === 1 ? 'player' : 'players'} ·{' '}

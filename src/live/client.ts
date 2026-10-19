@@ -1,6 +1,6 @@
 /** Client for /api/live (see api/live.ts). */
 import type { BetPick, IntervalSeconds } from '../types/game';
-import type { LiveBoard } from './board';
+import type { LiveBoard, TableSettings } from './board';
 
 export interface LiveAuditRow {
   roundId: string;
@@ -18,7 +18,10 @@ export interface LiveAuditRow {
 
 export interface LiveAdminData {
   storage: 'redis' | 'file' | 'memory';
+  /** Set when players on different devices aren't actually shared. */
+  storageProblem: string | null;
   protected: boolean;
+  settings: TableSettings;
   board: LiveBoard;
   stats: { totalVolume: number; totalBets: number; netProfit: number };
   liability: { pool: number; liabilityBig: number; liabilitySmall: number; projectedIfBig: number; projectedIfSmall: number };
@@ -35,7 +38,7 @@ const call = async <T>(action: string, init: { query?: Record<string, string>; b
     body: init.body ? JSON.stringify(init.body) : undefined,
     cache: 'no-store',
   });
-  if (!(res.headers.get('content-type') || '').includes('application/json')) throw new Error('Live service unavailable');
+  if (!(res.headers.get('content-type') || '').includes('application/json')) throw Object.assign(new Error('Live service unavailable'), { status: 0 });
   const data = await res.json();
   if (!res.ok) throw Object.assign(new Error(data?.error || 'Live request failed'), { status: res.status });
   return data as T;
@@ -43,9 +46,11 @@ const call = async <T>(action: string, init: { query?: Record<string, string>; b
 
 export const liveApi = {
   board: (interval: IntervalSeconds, uid?: string) => call<LiveBoard>('board', { query: { interval: String(interval), ...(uid ? { uid } : {}) } }),
-  bet: (bet: { id: string; userId: string; username: string; interval: IntervalSeconds; roundId: string; choice: BetPick; amount: number }) =>
-    call<{ accepted?: boolean; duplicate?: boolean }>('bet', { body: bet }),
+  bet: (bet: { id: string; userId: string; secret: string; username: string; interval: IntervalSeconds; roundId: string; choice: BetPick; amount: number }) =>
+    call<{ accepted?: boolean; duplicate?: boolean; balance: number }>('bet', { body: bet }),
   admin: (interval: IntervalSeconds, adminKey: string) => call<LiveAdminData>('admin', { query: { interval: String(interval) }, adminKey }),
+  settings: (patch: { interval?: IntervalSeconds; paused?: boolean; maxStake?: number | null; payoutCap?: number | null }, adminKey: string) =>
+    call<TableSettings>('settings', { body: patch, adminKey }),
 };
 
 /** Admin key entered on the admin page (shared with the affiliates panel). */

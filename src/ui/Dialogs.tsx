@@ -4,65 +4,6 @@ import { Bell, BellRing, CheckCircle2, AlertCircle, Info } from 'lucide-react';
 import { Sheet } from './Sheet';
 import { GameArt } from './GameArt';
 import type { GameTile } from './catalog';
-import { money, CURRENCY } from './format';
-
-/* ------------------------------------------------------------------ deposit */
-
-export const DepositSheet: React.FC<{ open: boolean; onClose: () => void; onDeposit: (n: number) => void; balance: number }> = ({
-  open,
-  onClose,
-  onDeposit,
-  balance,
-}) => {
-  const [amount, setAmount] = useState(500);
-  const presets = [100, 200, 500, 1000, 2000, 5000];
-  return (
-    <Sheet open={open} onClose={onClose} title="Deposit">
-      <div className="space-y-4 p-4">
-        <div className="shine rounded-2xl bg-gradient-to-r from-green-400 to-green-600 p-4 text-night">
-          <p className="text-sm font-medium text-night/80">Wallet balance</p>
-          <p className="font-display text-2xl font-black tabular">{money(balance)}</p>
-        </div>
-        <div className="grid grid-cols-3 gap-2">
-          {presets.map((p) => (
-            <button
-              key={p}
-              onClick={() => setAmount(p)}
-              aria-pressed={amount === p}
-              className={`h-12 rounded-xl border-2 text-base font-bold tabular transition-colors ${
-                amount === p ? 'border-green-400 bg-green-500/15 text-green-400' : 'border-line text-ink hover:border-green-400'
-              }`}
-            >
-              {money(p, 0)}
-            </button>
-          ))}
-        </div>
-        <label className="flex h-12 items-center gap-1 rounded-xl border-2 border-line px-4 focus-within:border-green-500">
-          <span className="text-lg font-bold text-ink-mute">{CURRENCY}</span>
-          <span className="sr-only">Amount</span>
-          <input
-            inputMode="numeric"
-            value={amount || ''}
-            onChange={(e) => setAmount(Number(e.target.value.replace(/\D/g, '')) || 0)}
-            placeholder="Enter amount"
-            className="w-full bg-transparent text-lg font-bold tabular text-ink outline-none"
-          />
-        </label>
-        <p className="text-xs text-ink-mute">Apex runs on test credits. They are added instantly and have no cash value.</p>
-        <button
-          disabled={amount <= 0}
-          onClick={() => {
-            onDeposit(amount);
-            onClose();
-          }}
-          className="shine h-12 w-full rounded-full bg-gradient-to-b from-green-400 to-green-600 text-lg font-extrabold text-night shadow-[0_0_22px_-6px_rgb(77_255_166/0.9)] disabled:opacity-50"
-        >
-          Deposit {money(amount, 0)}
-        </button>
-      </div>
-    </Sheet>
-  );
-};
 
 /* ------------------------------------------------------------------ simple info sheet */
 

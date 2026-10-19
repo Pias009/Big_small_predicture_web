@@ -11,7 +11,6 @@ import { Sheet } from '../../ui/Sheet';
 import { AnimatedNumber } from '../../ui/AnimatedNumber';
 import { BetSheet, MULTIPLIERS } from './BetSheet';
 import { HistoryTabs, type HistoryTab } from './HistoryTabs';
-import { LiveBets } from './LiveBets';
 import type { LiveBoard } from '../../live/board';
 
 interface WinGoPageProps {
@@ -94,7 +93,6 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
   round,
   history,
   myBets,
-  live,
   notice,
   onSelectInterval,
   onPlaceBet,
@@ -139,7 +137,6 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
   const mm = String(Math.floor(remaining / 60)).padStart(2, '0');
   const ss = String(remaining % 60).padStart(2, '0');
 
-  const myBetIds = useMemo(() => new Set(myBets.map((b) => b.id)), [myBets]);
 
   const periodFor = useMemo(() => {
     const map = new Map<string, Round>();
@@ -212,7 +209,7 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
         <div className="relative space-y-3 px-3 pt-3">
           <section aria-label="Wallet" className="card px-4 pb-4 pt-4 text-center">
             <div className="flex items-center justify-center gap-2">
-              <AnimatedNumber value={balance} format={(n) => money(n)} className="text-gold font-display text-[21px] font-black tabular" />
+              <AnimatedNumber value={balance} format={(n) => money(n)} className="text-gold font-display text-lg font-bold tabular" />
               <button onClick={refresh} aria-label="Refresh balance" className="grid h-9 w-9 place-items-center rounded-full text-ink-mute hover:bg-page">
                 <RefreshCw className={`h-5 w-5 ${spinning ? 'animate-spin' : ''}`} />
               </button>
@@ -426,8 +423,6 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
               )}
             </AnimatePresence>
           </section>
-
-          <LiveBets board={live} myBetIds={myBetIds} />
 
           <HistoryTabs rounds={history} bets={myBets} periodFor={periodFor} tab={tab} onTab={setTab} />
         </div>

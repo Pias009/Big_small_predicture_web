@@ -3,11 +3,14 @@ import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { BetPick, Choice, IntervalSeconds, GameSettings } from './src/types/game.ts';
+import type { BetPick, IntervalSeconds } from './src/types/game.ts';
 import { GameEngine } from './src/engine/gameEngine.ts';
-import { drawResults, drawSecret, parseDrawQuery } from './api/draw.ts';
+import { drawDigit, drawResults, drawSecret, parseDrawQuery } from './api/draw.ts';
 import { handleReferral } from './api/referral.ts';
 import { handleLive } from './api/live.ts';
+import { handleDeposit } from './api/deposit.ts';
+import { handleUsers } from './api/users.ts';
+import { metaFrom, type ClientMeta } from './api/_store.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,8 +26,9 @@ const io = new SocketIOServer(server, {
 
 app.use(express.json());
 
-// One shared game for every connected client; engine broadcasts fan out over socket.io
-const engine = new GameEngine();
+// One shared game for every connected client; engine broadcasts fan out over socket.io.
+// Results use the same secret HMAC draw as /api/draw, so nothing on the server can steer them.
+const engine = new GameEngine(undefined, (interval, startMs) => drawDigit(drawSecret(), interval, startMs));
 engine.subscribe((event, payload) => io.emit(event, payload));
 engine.start();
 
@@ -41,28 +45,26 @@ app.get('/api/draw', (req, res) => {
   res.set('Cache-Control', 'no-store').json(drawResults(drawSecret(), q.interval, q.count));
 });
 
-// Invite codes and referral bonuses; same handler as the Vercel Function
-app.all('/api/referral', async (req, res) => {
-  const input = req.method === 'GET' ? req.query : req.body;
-  const r = await handleReferral(req.method, String(req.query.action || ''), input || {}, req.header('x-admin-key'));
-  res.status(r.status).set('Cache-Control', 'no-store').json(r.body);
-});
+// The API routes, with the same handlers the Vercel Functions use
+type Handler = (
+  method: string,
+  action: string,
+  input: Record<string, unknown>,
+  adminKey?: string | null,
+  meta?: ClientMeta
+) => Promise<{ status: number; body: unknown }>;
 
-// Shared live table (bets, pools, players online); same handler as the Vercel Function
-app.all('/api/live', async (req, res) => {
-  const input = req.method === 'GET' ? req.query : req.body;
-  const r = await handleLive(req.method, String(req.query.action || ''), input || {}, req.header('x-admin-key'));
+const route = (handler: Handler): express.RequestHandler => async (req, res) => {
+  const input = (req.method === 'GET' ? req.query : req.body) as Record<string, unknown>;
+  const meta = metaFrom((n) => req.header(n), req.socket.remoteAddress ?? '');
+  const r = await handler(req.method, String(req.query.action || ''), input || {}, req.header('x-admin-key'), meta);
   res.status(r.status).set('Cache-Control', 'no-store').json(r.body);
-});
+};
 
-app.post('/api/deposit', (req, res) => {
-  const { userId, amount } = req.body;
-  const user = engine.topUp(userId || 'user-1', Math.max(1, Number(amount) || 1000));
-  if (!user) {
-    return res.status(404).json({ error: 'User not found' });
-  }
-  res.json({ success: true, user });
-});
+app.all('/api/referral', route(handleReferral)); // invite codes and referral bonuses
+app.all('/api/live', route(handleLive)); // shared live table: bets, pools, players online
+app.all('/api/deposit', route(handleDeposit)); // payment numbers, deposits and withdrawals
+app.all('/api/users', route(handleUsers)); // wallets, footprints and the admin's player controls
 
 // WebSocket Connection Management
 io.on('connection', (socket) => {
@@ -88,23 +90,15 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on('ADMIN_FORCE_OUTCOME', (payload: { intervalSeconds?: IntervalSeconds; forcedChoice: Choice | null }) => {
-    engine.forceOutcome(payload);
-  });
-
   socket.on(
     'ADMIN_UPDATE_SETTINGS',
-    (payload: { houseCutPercent?: number; adminMode?: GameSettings['adminMode']; marketBotsEnabled?: boolean }) => {
+    (payload: { houseCutPercent?: number; marketBotsEnabled?: boolean }) => {
       engine.updateSettings(payload);
     }
   );
 
   socket.on('ADMIN_TOGGLE_PAUSE', (payload: { intervalSeconds: IntervalSeconds }) => {
     engine.togglePause(payload);
-  });
-
-  socket.on('ADMIN_FORCE_SETTLE_NOW', (payload: { intervalSeconds?: IntervalSeconds }) => {
-    engine.forceSettleNow(payload);
   });
 
   // Signed-in players are created on first contact, then bound to this connection
@@ -122,11 +116,7 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('TOP_UP_BALANCE', (payload: { userId?: string; amount: number }) => {
-    if (engine.topUp(payload.userId || boundUserId, payload.amount)) {
-      socket.emit('STATE_SYNC', engine.getFullState(boundUserId));
-    }
-  });
+  // No TOP_UP_BALANCE: money only moves through the server wallet (api/_wallet.ts)
 });
 
 // Vite Middleware & Static Setup

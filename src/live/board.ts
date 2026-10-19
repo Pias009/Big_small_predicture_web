@@ -36,11 +36,23 @@ export interface LiveBoard {
   roundId: string;
   /** Players with the game open in the last 30 seconds. */
   online: number;
+  /** Operator limits on this table. */
+  table?: { paused: boolean; maxStake: number | null };
   /** Newest first. */
   bets: LiveBet[];
   totals: LiveTotals;
   /** The period that just ended, when anyone bet on it. */
   last: { roundId: string; digit: number; totals: LiveTotals; winners: number; paidOut: number } | null;
+}
+
+/** Limits the admin sets on the shared tables. */
+export interface TableSettings {
+  /** Betting paused, per interval. */
+  paused: Partial<Record<string, boolean>>;
+  /** Largest single bet; null for no limit. */
+  maxStake: number | null;
+  /** Most one period may pay out in the worst case; bets beyond it are refused. null for no cap. */
+  payoutCap: number | null;
 }
 
 /** A bet as stored: the live view plus who placed it. */
