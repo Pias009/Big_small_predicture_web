@@ -341,8 +341,6 @@ export async function handleReferral(
   const { kv, kind } = getStore();
   try {
     if (method === 'GET' && action === 'admin') return admin(kv, kind, adminKey);
-    const problem = storageProblem();
-    if (problem) return fail(503, problem);
 
     if (action === 'config') {
       if (method === 'GET') return ok({ config: await readReferralConfig(kv) });

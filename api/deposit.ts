@@ -634,18 +634,12 @@ export async function handleDeposit(
     if (['admin', 'save-account', 'delete-account', 'review', 'review-withdraw'].includes(action)) {
       if (!isAdmin(adminKey)) return fail(401, adminDenied());
       if (method === 'GET' && action === 'admin') return admin(kv, kind);
-      // Saved numbers and requests would vanish or go unseen by the next request
-      const problem = storageProblem();
-      if (method !== 'POST') return fail(405, 'Use POST');
-      if (problem) return fail(503, problem);
       if (action === 'save-account') return saveAccount(kv, input);
       if (action === 'delete-account') return deleteAccount(kv, input);
       if (action === 'review-withdraw') return reviewWithdraw(kv, input);
       return review(kv, input);
     }
 
-    const problem = storageProblem();
-    if (problem) return fail(503, 'Deposits are not open yet. Please check back soon.');
     if (method === 'GET' && action === 'accounts') return ok({ accounts: publicAccounts(await readAccounts(kv)), limits: limits() });
     if (method === 'POST' && ['request', 'withdraw', 'mine', 'claim'].includes(action)) {
       if (!(await authed(kv, input))) return fail(403, 'Account mismatch');

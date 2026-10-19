@@ -447,8 +447,6 @@ export async function handleLive(method: string, action: string, input: Record<s
   const { kv, kind } = getStore();
   try {
     if (method === 'POST' && action === 'bet') {
-      // Wallets kept in one instance's memory would hand out money that doesn't exist
-      if (storageProblem()) return fail(503, 'Betting is not open yet. Please check back soon.');
       return placeBet(kv, input, meta);
     }
     if (method === 'POST' && action === 'settings') return isAdmin(adminKey) ? updateSettings(kv, input) : fail(401, adminDenied());

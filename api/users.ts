@@ -281,7 +281,6 @@ export async function handleUsers(
   try {
     if (action === 'ping' || action === 'wallet') {
       if (method !== 'POST') return fail(405, 'Use POST');
-      if (storageProblem()) return fail(503, 'Accounts are not open yet. Please check back soon.');
       if (!(await authUser(kv, input.userId, input.secret))) return fail(403, 'Please log in again');
       return action === 'ping' ? ping(kv, input, meta) : wallet(kv, input.userId as string);
     }
@@ -301,7 +300,6 @@ export async function handleUsers(
       if (action === 'risk') return ok({ ...info, ...(await risk(kv)) });
     }
     if (method === 'POST') {
-      if (storageProblem()) return fail(503, storageProblem()!);
       if (action === 'update') return update(kv, input);
       if (action === 'adjust') return adjust(kv, input);
       if (action === 'pay-agent') return payAgent(kv, input);
