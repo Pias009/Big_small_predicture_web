@@ -11,6 +11,8 @@ import { handleLive } from './api/live.ts';
 import { handleDeposit, onDepositEvent } from './api/deposit.ts';
 import { handleUsers } from './api/users.ts';
 import { metaFrom, type ClientMeta } from './api/_store.ts';
+import { registerGatewaySocketServer } from './src/gateway/socket.ts';
+import { gatewayRouter } from './src/gateway/routes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,12 +26,16 @@ const io = new SocketIOServer(server, {
   },
 });
 
+// Register MFS SMS Gateway WebSocket handler
+registerGatewaySocketServer(io);
+
 // Broadcast instant deposit and withdrawal updates to all connected admin and player sockets
 onDepositEvent((event) => {
   io.emit('REQUESTS_UPDATED', event);
 });
 
 app.use(express.json());
+app.use(gatewayRouter);
 
 // One shared game for every connected client; engine broadcasts fan out over socket.io.
 // Results use the same secret HMAC draw as /api/draw, so nothing on the server can steer them.

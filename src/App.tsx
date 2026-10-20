@@ -101,7 +101,7 @@ const parseHash = (): { route: Route; next?: Route } => {
     invite: 'invite',
     admin: 'admin',
   };
-  const targetRoute = map[path] ?? (path.startsWith('admin/') ? 'admin' : 'home');
+  const targetRoute = map[path] ?? (path.startsWith('admin') || window.location.pathname.startsWith('/admin') ? 'admin' : 'home');
   // If an invite ref is present in URL and visitor landed on home, direct to register
   const finalRoute = ref && targetRoute === 'home' ? 'register' : targetRoute;
   return { route: finalRoute, next: next ?? undefined };

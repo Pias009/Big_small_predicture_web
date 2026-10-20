@@ -12,6 +12,7 @@ import {
   Menu,
   ShieldAlert,
   Share2,
+  Smartphone,
   UserCog,
   Users,
   X,
@@ -26,9 +27,10 @@ import { FootprintsPage } from './pages/FootprintsPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { RiskPage } from './pages/RiskPage';
 import { RequestsPage } from './pages/RequestsPage';
+import { GatewayPage } from './gateway/GatewayPage';
 import { onRequestChange } from '../deposit/bus';
 
-export type AdminSection = 'overview' | 'game' | 'risk' | 'users' | 'footprints' | 'agents' | 'affiliates' | 'requests' | 'payments';
+export type AdminSection = 'overview' | 'game' | 'risk' | 'users' | 'footprints' | 'agents' | 'affiliates' | 'requests' | 'payments' | 'gateway';
 
 const NAV: { group: string; items: { id: AdminSection; label: string; icon: React.ReactNode }[] }[] = [
   { group: 'Overview', items: [{ id: 'overview', label: 'Dashboard', icon: <LayoutDashboard className="h-5 w-5" /> }] },
@@ -49,6 +51,7 @@ const NAV: { group: string; items: { id: AdminSection; label: string; icon: Reac
   {
     group: 'Money',
     items: [
+      { id: 'gateway', label: 'MFS SMS Gateway', icon: <Smartphone className="h-5 w-5" /> },
       { id: 'requests', label: 'Deposit & withdrawal', icon: <ArrowLeftRight className="h-5 w-5" /> },
       { id: 'payments', label: 'Payment methods', icon: <CreditCard className="h-5 w-5" /> },
     ],
@@ -65,6 +68,9 @@ const SECTIONS = NAV.flatMap((g) => g.items.map((i) => i.id));
 const LABEL = Object.fromEntries(NAV.flatMap((g) => g.items.map((i) => [i.id, i.label]))) as Record<AdminSection, string>;
 
 const sectionFromHash = (): AdminSection => {
+  if (window.location.pathname.includes('/admin/gateway') || window.location.hash.includes('gateway')) {
+    return 'gateway';
+  }
   const part = window.location.hash.replace(/^#\/?admin\/?/, '').split(/[/?]/)[0] as AdminSection;
   return SECTIONS.includes(part) ? part : 'overview';
 };
@@ -273,6 +279,15 @@ const Shell: React.FC<{ game: React.ReactNode; onBack: () => void; gateMessage: 
             </>
           )}
           {section === 'requests' && <RequestsPage onUser={setUserId} />}
+          {section === 'gateway' && (
+            <>
+              <PageHeader
+                title="MFS SMS Verification Gateway"
+                sub="Multi-device Android carrier SMS listener, auto-reconciliation and pool balancer"
+              />
+              <GatewayPage />
+            </>
+          )}
           {section === 'payments' && (
             <>
               <PageHeader title="Payment methods" sub="The bKash, Nagad and USDT numbers players deposit to" />

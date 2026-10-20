@@ -1,0 +1,89 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model AdminDevice {
+  id               String           @id @default(uuid())
+  name             String
+  deviceKey        String           @unique
+  deviceSecretHash String
+  isActive         Boolean          @default(true)
+  batteryLevel     Int?
+  isCharging       Boolean          @default(false)
+  networkType      String?
+  lastHeartbeat    DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  channels         PaymentChannel[]
+  smsLogs          SmsTransaction[]
+}
+
+model PaymentChannel {
+  id            String      @id @default(uuid())
+  deviceId      String
+  device        AdminDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  simSlot       Int
+  phoneNumber   String
+  provider      String // BKASH | NAGAD | ROCKET
+  channelType   String // PERSONAL | PRI | AGENT
+  dailyLimit    Float       @default(25000.00)
+  dailyReceived Float       @default(0.00)
+  dailyTxCount  Int         @default(0)
+  isActive      Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+}
+
+model SmsTransaction {
+  id               String       @id @default(uuid())
+  deviceId         String
+  device           AdminDevice  @relation(fields: [deviceId], references: [id])
+  provider         String // BKASH | NAGAD | ROCKET
+  simSlot          Int
+  trxId            String       @unique
+  amount           Float
+  senderNumber     String
+  rawMessage       String
+  status           String // UNCLAIMED | MATCHED | FLAGGED
+  matchedDepositId String?      @unique
+  matchedDeposit   UserDeposit? @relation(fields: [matchedDepositId], references: [id])
+  receivedAt       DateTime
+  createdAt        DateTime     @default(now())
+}
+
+model UserDeposit {
+  id             String          @id @default(uuid())
+  userId         String
+  orderId        String?
+  provider       String // BKASH | NAGAD | ROCKET
+  targetNumber   String
+  submittedTrxId String
+  expectedAmount Float
+  senderNumber   String?
+  status         String // WAITING_FOR_SMS | COMPLETED | REJECTED
+  matchedSms     SmsTransaction?
+  createdAt      DateTime        @default(now())
+  expiresAt      DateTime
+}
+
+model User {
+  id        String   @id
+  username  String?
+  balance   Float    @default(0.00)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model AdminAuditLog {
+  id         String   @id @default(uuid())
+  action     String
+  targetType String
+  targetId   String
+  adminNote  String?
+  performedBy String  @default("Admin")
+  createdAt  DateTime @default(now())
+}
