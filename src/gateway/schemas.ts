@@ -17,9 +17,9 @@ export const InitPairDeviceSchema = z.object({
 export type InitPairDeviceInput = z.infer<typeof InitPairDeviceSchema>;
 
 export const PairConfirmSchema = z.object({
-  pairingToken: z.string().min(16),
-  deviceModel: z.string().min(2).max(100),
-  osVersion: z.string().min(1).max(50),
+  pairingToken: z.string().min(10),
+  deviceModel: z.string().max(100).optional().default('Android Device'),
+  osVersion: z.string().max(50).optional().default('Android'),
 });
 export type PairConfirmInput = z.infer<typeof PairConfirmSchema>;
 

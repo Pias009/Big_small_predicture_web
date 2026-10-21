@@ -299,16 +299,37 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     // ---------------- DEVICE CLIENT ROUTES ----------------
-    if (target.includes('pair-confirm')) {
+    if (target.includes('pair-confirm') || target.includes('handshake')) {
       const body = await request.json().catch(() => ({}));
-      const parsed = PairConfirmSchema.safeParse(body);
+
+      let token = body.pairingToken || body.token || body.ephemeralToken || '';
+      if (typeof token === 'string' && token.startsWith('{')) {
+        try {
+          const inner = JSON.parse(token);
+          token = inner.pairingToken || inner.token || token;
+        } catch {}
+      }
+
+      const payload = {
+        pairingToken: token || (typeof body === 'string' ? body : ''),
+        deviceModel: body.deviceModel || body.model || 'Android Device',
+        osVersion: body.osVersion || body.os || 'Android',
+      };
+
+      const parsed = PairConfirmSchema.safeParse(payload);
       if (!parsed.success) return json({ error: 'Invalid pairing request', details: parsed.error.format() }, 400);
       const result = await confirmPairDevice(parsed.data);
       return json({
+        success: true,
+        status: 'PAIRED',
         deviceKey: result.deviceKey,
         deviceSecret: result.deviceSecret,
+        publicKey: result.deviceKey,
+        secretKey: result.deviceSecret,
+        xDeviceKey: result.deviceKey,
         deviceId: result.deviceId,
         deviceName: result.deviceName,
+        message: 'Handshake completed successfully',
       });
     }
 

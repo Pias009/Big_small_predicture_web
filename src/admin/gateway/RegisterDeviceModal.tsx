@@ -286,27 +286,46 @@ export const RegisterDeviceModal: React.FC<RegisterDeviceModalProps> = ({
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 text-left space-y-2">
-                  <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span className="font-medium">Device Token</span>
-                    <button
-                      onClick={() => handleCopy(pairData.pairingToken)}
-                      className="flex items-center gap-1 text-amber-400 hover:text-amber-300"
-                    >
-                      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      <span>{copied ? 'Copied' : 'Copy Token'}</span>
-                    </button>
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 text-left space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+                      <span className="font-medium">1. Server Base URL</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(window.location.origin)}
+                        className="flex items-center gap-1 text-amber-400 hover:text-amber-300"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copy URL</span>
+                      </button>
+                    </div>
+                    <p className="font-mono text-xs text-amber-300 break-all select-all bg-slate-900 p-2 rounded-lg border border-slate-800">
+                      {window.location.origin}
+                    </p>
                   </div>
-                  <p className="font-mono text-xs text-slate-200 break-all select-all bg-slate-900 p-2 rounded-lg border border-slate-800">
-                    {pairData.pairingToken}
-                  </p>
+
+                  <div>
+                    <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+                      <span className="font-medium">2. Ephemeral Pairing Token</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(pairData.pairingToken)}
+                        className="flex items-center gap-1 text-amber-400 hover:text-amber-300"
+                      >
+                        {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                        <span>{copied ? 'Copied' : 'Copy Token'}</span>
+                      </button>
+                    </div>
+                    <p className="font-mono text-xs text-slate-200 break-all select-all bg-slate-900 p-2 rounded-lg border border-slate-800">
+                      {pairData.pairingToken}
+                    </p>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/20 p-3 text-left text-xs text-amber-200">
                   <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
                   <span>
-                    Open the Android Gateway App, click <strong>"Scan Pairing QR"</strong>, or paste
-                    the pairing token to authenticate this phone.
+                    In the Android app, enter the <strong>Server Base URL</strong> and paste the <strong>Pairing Token</strong> (or scan the QR), then tap <strong>Execute Handshake</strong>.
                   </span>
                 </div>
 

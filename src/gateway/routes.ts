@@ -295,18 +295,41 @@ gatewayRouter.post('/api/admin/gateway/simulate/heartbeat', requireAdmin, async 
 /* DEVICE CLIENT ROUTES (/api/v1/gateway/...)                                 */
 /* ========================================================================== */
 
-// 1. Confirm Pairing (Device exchanges Pairing Token for Key & Secret)
-gatewayRouter.post('/api/v1/gateway/pair-confirm', async (req: Request, res: Response) => {
+// 1. Confirm Pairing / Handshake (Device exchanges Pairing Token for Key & Secret)
+gatewayRouter.post(['/api/v1/gateway/pair-confirm', '/api/v1/gateway/handshake'], async (req: Request, res: Response) => {
   try {
-    const parsed = PairConfirmSchema.safeParse(req.body);
+    const body = req.body || {};
+    let token = body.pairingToken || body.token || body.ephemeralToken || '';
+    if (typeof token === 'string' && token.startsWith('{')) {
+      try {
+        const inner = JSON.parse(token);
+        token = inner.pairingToken || inner.token || token;
+      } catch {}
+    }
+
+    const payload = {
+      pairingToken: token || (typeof body === 'string' ? body : ''),
+      deviceModel: body.deviceModel || body.model || 'Android Device',
+      osVersion: body.osVersion || body.os || 'Android',
+    };
+
+    const parsed = PairConfirmSchema.safeParse(payload);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Invalid pairing request', details: parsed.error.format() });
     }
 
     const result = await confirmPairDevice(parsed.data);
     return res.json({
+      success: true,
+      status: 'PAIRED',
       deviceKey: result.deviceKey,
       deviceSecret: result.deviceSecret,
+      publicKey: result.deviceKey,
+      secretKey: result.deviceSecret,
+      xDeviceKey: result.deviceKey,
+      deviceId: result.deviceId,
+      deviceName: result.deviceName,
+      message: 'Handshake completed successfully',
     });
   } catch (err: any) {
     return res.status(400).json({ error: err.message || 'Pairing confirmation failed' });
