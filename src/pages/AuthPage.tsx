@@ -126,8 +126,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
       ? await register({ method, countryCode, phone, email, password, inviteCode })
       : await login({ method, countryCode, phone, email, password, remember });
     setBusy(false);
-    if (result.ok) onAuthed(result.session, isRegister);
-    else setErrors({ [result.field ?? 'form']: result.message });
+    if (result.ok) {
+      onAuthed(result.session, isRegister);
+    } else {
+      setErrors({ [result.field ?? 'form']: result.message });
+    }
   };
 
   return (

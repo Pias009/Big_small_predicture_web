@@ -130,7 +130,9 @@ export const validate = {
     pw.length < 6 ? 'Password must be at least 6 characters' : pw.length > 64 ? 'Password is too long' : null,
 };
 
-export type AuthResult = { ok: true; session: Session } | { ok: false; field?: string; message: string };
+export type AuthResult =
+  | { ok: true; session: Session; field?: undefined; message?: undefined }
+  | { ok: false; session?: undefined; field?: string; message: string };
 
 const startSession = (account: Account, remember: boolean): Session => {
   const session: Session = {
