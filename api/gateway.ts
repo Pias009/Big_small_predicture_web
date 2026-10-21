@@ -65,6 +65,68 @@ export async function POST(request: Request) {
   return handleRequest(request, 'POST');
 }
 
+export default async function handler(req: any, res?: any) {
+  // Web Standard Fetch (Request object)
+  if (req instanceof Request || (req?.headers && typeof req.headers?.get === 'function' && !res)) {
+    const method = req.method as 'GET' | 'POST' | 'OPTIONS';
+    if (method === 'OPTIONS') return OPTIONS();
+    return handleRequest(req, method === 'GET' ? 'GET' : 'POST');
+  }
+
+  // Node.js Serverless runtime (req: IncomingMessage, res: ServerResponse)
+  return handleNodeRequest(req, res);
+}
+
+async function handleNodeRequest(req: any, res: any) {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, CORS_HEADERS);
+    res.end();
+    return;
+  }
+
+  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
+  const proto = req.headers['x-forwarded-proto'] || 'https';
+  const url = new URL(req.url || '/', `${proto}://${host}`);
+
+  let body = req.body;
+  if (!body && (req.method === 'POST' || req.method === 'PUT')) {
+    body = await new Promise((resolve) => {
+      let data = '';
+      req.on('data', (chunk: any) => (data += chunk));
+      req.on('end', () => {
+        try {
+          resolve(data ? JSON.parse(data) : {});
+        } catch {
+          resolve({});
+        }
+      });
+    });
+  }
+
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers || {})) {
+    if (Array.isArray(v)) {
+      v.forEach((val) => headers.append(k, val));
+    } else if (v) {
+      headers.set(k, String(v));
+    }
+  }
+
+  const webReq = new Request(url.toString(), {
+    method: req.method,
+    headers,
+    body: req.method !== 'GET' && req.method !== 'HEAD' ? JSON.stringify(body || {}) : undefined,
+  });
+
+  const webRes = await handleRequest(webReq, req.method === 'GET' ? 'GET' : 'POST');
+  res.statusCode = webRes.status;
+  webRes.headers.forEach((val, key) => {
+    res.setHeader(key, val);
+  });
+  const text = await webRes.text();
+  res.end(text);
+}
+
 async function handleRequest(request: Request, method: 'GET' | 'POST') {
   const url = new URL(request.url);
   const rawTarget =

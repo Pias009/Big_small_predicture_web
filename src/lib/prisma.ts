@@ -38,11 +38,35 @@ declare global {
   var __prisma: PrismaClient | undefined;
 }
 
-export const prisma: PrismaClient =
-  globalThis.__prisma ||
-  new PrismaClient({
-    log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
-  });
+function createPrismaClient(): PrismaClient {
+  try {
+    return new PrismaClient({
+      log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
+    });
+  } catch (err) {
+    console.warn('[prisma] Failed to initialize PrismaClient:', err);
+    return new Proxy({} as any, {
+      get(_target, prop) {
+        if (prop === '$executeRawUnsafe' || prop === '$transaction' || prop === '$connect' || prop === '$disconnect') {
+          return async () => {};
+        }
+        return new Proxy({} as any, {
+          get(_t, method) {
+            return async () => {
+              console.warn(`[prisma proxy] Called ${String(prop)}.${String(method)} but PrismaClient is in fallback mode`);
+              if (method === 'findMany') return [];
+              if (method === 'count') return 0;
+              if (method === 'findUnique' || method === 'findFirst') return null;
+              return {};
+            };
+          },
+        });
+      },
+    });
+  }
+}
+
+export const prisma: PrismaClient = globalThis.__prisma || createPrismaClient();
 
 if (process.env.NODE_ENV !== 'production') {
   globalThis.__prisma = prisma;

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { prisma } from '../lib/prisma.js';
+import { getStore } from '../../api/_store.js';
 
 // Nonce cache for replay attack prevention (nonces kept for 5 minutes)
 const seenNonces = new Map<string, number>();
@@ -66,16 +67,29 @@ export async function authenticateDeviceHmac(
   seenNonces.set(nonceKey, now + 300_000);
 
   try {
-    const device = await prisma.adminDevice.findUnique({
-      where: { deviceKey },
-      select: {
-        id: true,
-        name: true,
-        deviceKey: true,
-        deviceSecretHash: true,
-        isActive: true,
-      },
-    });
+    let device: any = null;
+    try {
+      device = await prisma.adminDevice.findUnique({
+        where: { deviceKey },
+        select: {
+          id: true,
+          name: true,
+          deviceKey: true,
+          deviceSecretHash: true,
+          isActive: true,
+        },
+      });
+    } catch (dbErr) {
+      console.warn('[hmac] prisma lookup fallback:', dbErr);
+    }
+
+    if (!device) {
+      try {
+        const { kv } = getStore();
+        const raw = await kv.get(`gw:dev:${deviceKey}`);
+        if (raw) device = JSON.parse(raw);
+      } catch {}
+    }
 
     if (!device || !device.isActive) {
       return { ok: false, status: 403, error: 'Device unauthorized or inactive' };

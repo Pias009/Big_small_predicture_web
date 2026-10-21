@@ -124,39 +124,59 @@ export async function confirmPairDevice(input: PairConfirmInput) {
   const deviceSecretHash = crypto.createHash('sha256').update(deviceSecret).digest('hex');
 
   // Create device and channel in a transaction
-  const result = await prisma.$transaction(async (tx) => {
-    const device = await tx.adminDevice.create({
-      data: {
+  let result: any = null;
+  try {
+    result = await prisma.$transaction(async (tx) => {
+      const device = await tx.adminDevice.create({
+        data: {
+          name: pairing.deviceName,
+          deviceKey,
+          deviceSecretHash,
+          isActive: true,
+          networkType: `${input.deviceModel} (${input.osVersion})`,
+          lastHeartbeat: new Date(),
+        },
+      });
+
+      const channel = await tx.paymentChannel.create({
+        data: {
+          deviceId: device.id,
+          simSlot: pairing.simSlot,
+          phoneNumber: pairing.phoneNumber,
+          provider: pairing.provider,
+          channelType: pairing.channelType,
+          dailyLimit: pairing.dailyLimit,
+          dailyReceived: 0.0,
+          dailyTxCount: 0,
+          isActive: true,
+        },
+      });
+
+      return { device, channel };
+    });
+  } catch (err) {
+    console.warn('[gateway] Prisma transaction fallback:', err);
+  }
+
+  // Persist device to KV store as serverless fallback
+  try {
+    const { kv } = getStore();
+    await kv.set(
+      `gw:dev:${deviceKey}`,
+      JSON.stringify({
+        id: result?.device?.id || deviceKey,
         name: pairing.deviceName,
         deviceKey,
         deviceSecretHash,
         isActive: true,
-        networkType: `${input.deviceModel} (${input.osVersion})`,
-        lastHeartbeat: new Date(),
-      },
-    });
-
-    const channel = await tx.paymentChannel.create({
-      data: {
-        deviceId: device.id,
-        simSlot: pairing.simSlot,
-        phoneNumber: pairing.phoneNumber,
-        provider: pairing.provider,
-        channelType: pairing.channelType,
-        dailyLimit: pairing.dailyLimit,
-        dailyReceived: 0.0,
-        dailyTxCount: 0,
-        isActive: true,
-      },
-    });
-
-    return { device, channel };
-  });
+      })
+    );
+  } catch {}
 
   // Invalidate token
   pendingPairings.delete(input.pairingToken);
   try {
-    const { kv } = await getStore();
+    const { kv } = getStore();
     await kv.del(`gw:pair:${input.pairingToken}`);
   } catch {
     // ignore
