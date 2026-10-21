@@ -70,17 +70,20 @@ export interface SimPoolAnalyticsDto {
     provider: 'BKASH' | 'NAGAD' | 'ROCKET';
     channelType: string;
     simSlot: number;
-    deviceName: string;
-    deviceKey: string;
-    isActive: boolean;
     dailyLimit: number;
     dailyReceived: number;
     percentage: number;
     txCount: number;
     txMax: number;
+    isActive: boolean;
+    deviceKey: string;
+    deviceName: string;
+    isOnline: boolean;
   }>;
+  totalDailyReceived: number;
+  totalDailyLimit: number;
+  totalPercentage: number;
   resetInSeconds: number;
-  resetTimeUtcString: string;
 }
 
 export interface AuditLogDto {
@@ -101,6 +104,46 @@ const getAdminHeaders = (): Record<string, string> => {
   };
 };
 
+/**
+ * Robust API fetcher supporting both direct paths and Vercel serverless /api/gateway fallback.
+ * Prevents "Unexpected token 'T', The page could not be found" syntax errors.
+ */
+async function fetchGateway<T>(endpoint: string, options: RequestInit = {}, useAdmin = true): Promise<T> {
+  const baseHeaders = useAdmin ? getAdminHeaders() : { 'Content-Type': 'application/json' };
+  const headers = { ...baseHeaders, ...(options.headers as Record<string, string> || {}) };
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, { ...options, headers });
+    // If endpoint returns 404 (e.g. Vercel deployment where direct route wasn't mapped), fallback to /api/gateway
+    if (res.status === 404 && !endpoint.startsWith('/api/gateway')) {
+      const fallbackUrl = `/api/gateway?endpoint=${encodeURIComponent(endpoint)}`;
+      const fallbackRes = await fetch(fallbackUrl, { ...options, headers });
+      if (fallbackRes.ok || fallbackRes.status !== 404) {
+        res = fallbackRes;
+      }
+    }
+  } catch (err) {
+    const fallbackUrl = `/api/gateway?endpoint=${encodeURIComponent(endpoint)}`;
+    res = await fetch(fallbackUrl, { ...options, headers });
+  }
+
+  const text = await res.text().catch(() => '');
+  let data: any;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    const cleaned = text.replace(/<[^>]*>?/gm, '').trim().slice(0, 120);
+    throw new Error(cleaned || `Server error (${res.status})`);
+  }
+
+  if (!res.ok) {
+    throw new Error(data?.error || data?.message || `Request failed (${res.status})`);
+  }
+
+  return data as T;
+}
+
 export const gatewayApi = {
   async initPairDevice(data: {
     deviceName: string;
@@ -110,51 +153,42 @@ export const gatewayApi = {
     channelType: 'PERSONAL' | 'PRI' | 'AGENT';
     dailyLimit: number;
   }) {
-    const res = await fetch('/api/admin/gateway/devices/init-pair', {
+    return fetchGateway<{
+      pairingToken: string;
+      qrPayload: string;
+      qrCodeDataUrl: string;
+      expiresInSeconds: number;
+      expiresAt: number;
+      deviceInfo: { deviceName: string; provider: string; phoneNumber: string };
+    }>('/api/admin/gateway/devices/init-pair', {
       method: 'POST',
-      headers: getAdminHeaders(),
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to initialize pairing');
-    return res.json();
   },
 
   async listDevices(): Promise<AdminDeviceDto[]> {
-    const res = await fetch('/api/admin/gateway/devices', {
-      headers: getAdminHeaders(),
-    });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to list devices');
-    return res.json();
+    return fetchGateway<AdminDeviceDto[]>('/api/admin/gateway/devices');
   },
 
   async toggleChannel(channelId: string, isActive: boolean) {
-    const res = await fetch('/api/admin/gateway/devices/toggle-channel', {
+    return fetchGateway('/api/admin/gateway/devices/toggle-channel', {
       method: 'POST',
-      headers: getAdminHeaders(),
       body: JSON.stringify({ channelId, isActive }),
     });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to toggle channel');
-    return res.json();
   },
 
   async revokeDevice(deviceId: string) {
-    const res = await fetch('/api/admin/gateway/devices/revoke', {
+    return fetchGateway('/api/admin/gateway/devices/revoke', {
       method: 'POST',
-      headers: getAdminHeaders(),
       body: JSON.stringify({ deviceId }),
     });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to revoke device');
-    return res.json();
   },
 
   async regenerateSecret(deviceId: string) {
-    const res = await fetch('/api/admin/gateway/devices/regenerate-secret', {
+    return fetchGateway<{ deviceSecret: string; deviceSecretHash: string }>('/api/admin/gateway/devices/regenerate-secret', {
       method: 'POST',
-      headers: getAdminHeaders(),
       body: JSON.stringify({ deviceId }),
     });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to regenerate secret');
-    return res.json();
   },
 
   async getTransactions(params?: {
@@ -171,55 +205,35 @@ export const gatewayApi = {
     if (params?.provider) q.set('provider', params.provider);
     if (params?.search) q.set('search', params.search);
 
-    const res = await fetch(`/api/admin/gateway/transactions?${q.toString()}`, {
-      headers: getAdminHeaders(),
-    });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to get transactions');
-    return res.json();
+    return fetchGateway<{ items: SmsTransactionDto[]; total: number; pages: number; page: number }>(
+      `/api/admin/gateway/transactions?${q.toString()}`
+    );
   },
 
   async getPendingDeposits(): Promise<UserDepositDto[]> {
-    const res = await fetch('/api/admin/gateway/deposits/pending', {
-      headers: getAdminHeaders(),
-    });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to get pending deposits');
-    return res.json();
+    return fetchGateway<UserDepositDto[]>('/api/admin/gateway/deposits/pending');
   },
 
   async manualMatch(data: { smsTransactionId: string; userDepositId: string; adminNote: string }) {
-    const res = await fetch('/api/admin/gateway/transactions/manual-match', {
+    return fetchGateway('/api/admin/gateway/transactions/manual-match', {
       method: 'POST',
-      headers: getAdminHeaders(),
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to manual match');
-    return res.json();
   },
 
   async rejectDeposit(depositId: string, reason: string) {
-    const res = await fetch('/api/admin/gateway/deposits/reject', {
+    return fetchGateway('/api/admin/gateway/deposits/reject', {
       method: 'POST',
-      headers: getAdminHeaders(),
       body: JSON.stringify({ depositId, reason }),
     });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to reject deposit');
-    return res.json();
   },
 
   async getSimPoolAnalytics(): Promise<SimPoolAnalyticsDto> {
-    const res = await fetch('/api/admin/gateway/sim-pool', {
-      headers: getAdminHeaders(),
-    });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to get SIM pool analytics');
-    return res.json();
+    return fetchGateway<SimPoolAnalyticsDto>('/api/admin/gateway/sim-pool');
   },
 
   async getAuditLogs(limit = 50): Promise<AuditLogDto[]> {
-    const res = await fetch(`/api/admin/gateway/audit-logs?limit=${limit}`, {
-      headers: getAdminHeaders(),
-    });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to get audit logs');
-    return res.json();
+    return fetchGateway<AuditLogDto[]>(`/api/admin/gateway/audit-logs?limit=${limit}`);
   },
 
   // Simulator Endpoints
@@ -232,13 +246,10 @@ export const gatewayApi = {
     rawMessage?: string;
     simSlot?: number;
   }) {
-    const res = await fetch('/api/admin/gateway/simulate/sms', {
+    return fetchGateway<{ success: boolean; result: { status: string; message?: string } }>('/api/admin/gateway/simulate/sms', {
       method: 'POST',
-      headers: getAdminHeaders(),
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to simulate SMS');
-    return res.json();
   },
 
   async simulateHeartbeat(data: {
@@ -247,23 +258,17 @@ export const gatewayApi = {
     isCharging?: boolean;
     networkType?: string;
   }) {
-    const res = await fetch('/api/admin/gateway/simulate/heartbeat', {
+    return fetchGateway('/api/admin/gateway/simulate/heartbeat', {
       method: 'POST',
-      headers: getAdminHeaders(),
       body: JSON.stringify(data),
     });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to simulate heartbeat');
-    return res.json();
   },
 
   async confirmPairClient(pairingToken: string, deviceModel: string, osVersion: string) {
-    const res = await fetch('/api/v1/gateway/pair-confirm', {
+    return fetchGateway<{ deviceKey: string; deviceSecret: string }>('/api/v1/gateway/pair-confirm', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pairingToken, deviceModel, osVersion }),
-    });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to confirm pairing');
-    return res.json();
+    }, false);
   },
 
   async submitUserClaim(data: {
@@ -274,12 +279,9 @@ export const gatewayApi = {
     senderNumber?: string;
     userId?: string;
   }) {
-    const res = await fetch('/api/v1/deposits/submit-claim', {
+    return fetchGateway<{ depositId: string; status: string; message: string }>('/api/v1/deposits/submit-claim', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
-    });
-    if (!res.ok) throw new Error((await res.json()).error || 'Failed to submit claim');
-    return res.json();
+    }, false);
   },
 };

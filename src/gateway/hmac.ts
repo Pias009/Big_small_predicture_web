@@ -30,33 +30,38 @@ export function computeHmacSignature(secret: string, body: any, timestamp: strin
   return crypto.createHmac('sha256', secret).update(payload).digest('hex');
 }
 
-export async function verifyDeviceHmac(req: Request, res: Response, next: NextFunction) {
-  const deviceKey = (req.headers['x-device-key'] as string) || '';
-  const timestamp = (req.headers['x-timestamp'] as string) || '';
-  const nonce = (req.headers['x-nonce'] as string) || '';
-  const clientSignature = (req.headers['x-signature'] as string) || '';
+/**
+ * Universal HMAC authentication helper supporting both Express and Vercel serverless requests.
+ */
+export async function authenticateDeviceHmac(
+  headers: { deviceKey?: string; timestamp?: string; nonce?: string; signature?: string },
+  body: any
+): Promise<{ ok: true; device: any } | { ok: false; status: number; error: string }> {
+  const { deviceKey, timestamp, nonce, signature: clientSignature } = headers;
 
   if (!deviceKey || !timestamp || !nonce || !clientSignature) {
-    return res.status(401).json({
+    return {
+      ok: false,
+      status: 401,
       error: 'Missing security headers (required: X-Device-Key, X-Timestamp, X-Nonce, X-Signature)',
-    });
+    };
   }
 
   const parsedTime = parseInt(timestamp, 10);
   if (isNaN(parsedTime)) {
-    return res.status(401).json({ error: 'Invalid X-Timestamp header' });
+    return { ok: false, status: 401, error: 'Invalid X-Timestamp header' };
   }
 
   const now = Date.now();
   // 5 minute max skew
   if (Math.abs(now - parsedTime) > 300_000) {
-    return res.status(401).json({ error: 'Timestamp skew exceeded (5m window allowed)' });
+    return { ok: false, status: 401, error: 'Timestamp skew exceeded (5m window allowed)' };
   }
 
   // Nonce replay check
   const nonceKey = `${deviceKey}:${nonce}`;
   if (seenNonces.has(nonceKey)) {
-    return res.status(401).json({ error: 'Nonce already used (replay detected)' });
+    return { ok: false, status: 401, error: 'Nonce already used (replay detected)' };
   }
   seenNonces.set(nonceKey, now + 300_000);
 
@@ -73,10 +78,10 @@ export async function verifyDeviceHmac(req: Request, res: Response, next: NextFu
     });
 
     if (!device || !device.isActive) {
-      return res.status(403).json({ error: 'Device unauthorized or inactive' });
+      return { ok: false, status: 403, error: 'Device unauthorized or inactive' };
     }
 
-    const payload = JSON.stringify(req.body) + timestamp + nonce;
+    const payload = JSON.stringify(body) + timestamp + nonce;
     const expected1 = crypto.createHmac('sha256', device.deviceSecretHash).update(payload).digest('hex');
     const secretHash = crypto.createHash('sha256').update(device.deviceSecretHash).digest('hex');
     const expected2 = crypto.createHmac('sha256', secretHash).update(payload).digest('hex');
@@ -89,13 +94,31 @@ export async function verifyDeviceHmac(req: Request, res: Response, next: NextFu
     const match2 = clientBuf.length === expectedBuf2.length && crypto.timingSafeEqual(clientBuf, expectedBuf2);
 
     if (!match1 && !match2) {
-      return res.status(401).json({ error: 'Invalid HMAC signature' });
+      return { ok: false, status: 401, error: 'Invalid HMAC signature' };
     }
 
-    (req as AuthenticatedDeviceRequest).device = device;
-    next();
+    return { ok: true, device };
   } catch (err: any) {
     console.error('HMAC verification error:', err);
-    return res.status(500).json({ error: 'Internal security verification error' });
+    return { ok: false, status: 500, error: 'Internal security verification error' };
   }
+}
+
+export async function verifyDeviceHmac(req: Request, res: Response, next: NextFunction) {
+  const result = await authenticateDeviceHmac(
+    {
+      deviceKey: (req.headers['x-device-key'] as string) || '',
+      timestamp: (req.headers['x-timestamp'] as string) || '',
+      nonce: (req.headers['x-nonce'] as string) || '',
+      signature: (req.headers['x-signature'] as string) || '',
+    },
+    req.body
+  );
+
+  if (!result.ok) {
+    return res.status(result.status).json({ error: result.error });
+  }
+
+  (req as AuthenticatedDeviceRequest).device = result.device;
+  next();
 }

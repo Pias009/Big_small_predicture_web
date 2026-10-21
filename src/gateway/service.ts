@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import QRCode from 'qrcode';
 import { prisma } from '../lib/prisma.js';
 import { gatewayEvents } from './socket.js';
+import { getStore } from '../../api/_store.js';
 import type {
   InitPairDeviceInput,
   PairConfirmInput,
@@ -49,6 +50,12 @@ export async function initPairDevice(input: InitPairDeviceInput, hostUrl: string
   };
 
   pendingPairings.set(token, pairing);
+  try {
+    const { kv } = await getStore();
+    await kv.set(`gw:pair:${token}`, JSON.stringify(pairing), expiresInSeconds);
+  } catch {
+    // ignore
+  }
 
   const qrData = {
     host: hostUrl,
@@ -85,13 +92,29 @@ export async function initPairDevice(input: InitPairDeviceInput, hostUrl: string
 }
 
 export async function confirmPairDevice(input: PairConfirmInput) {
-  const pairing = pendingPairings.get(input.pairingToken);
+  let pairing = pendingPairings.get(input.pairingToken);
+  if (!pairing) {
+    try {
+      const { kv } = await getStore();
+      const raw = await kv.get(`gw:pair:${input.pairingToken}`);
+      if (raw) pairing = JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+  }
+
   if (!pairing) {
     throw new Error('Invalid or expired pairing token. Please initiate a new pairing from the Admin panel.');
   }
 
   if (Date.now() > pairing.expiresAt) {
     pendingPairings.delete(input.pairingToken);
+    try {
+      const { kv } = await getStore();
+      await kv.del(`gw:pair:${input.pairingToken}`);
+    } catch {
+      // ignore
+    }
     throw new Error('Pairing token has expired. Please initiate a new pairing from the Admin panel.');
   }
 
@@ -132,6 +155,12 @@ export async function confirmPairDevice(input: PairConfirmInput) {
 
   // Invalidate token
   pendingPairings.delete(input.pairingToken);
+  try {
+    const { kv } = await getStore();
+    await kv.del(`gw:pair:${input.pairingToken}`);
+  } catch {
+    // ignore
+  }
 
   return {
     deviceKey,

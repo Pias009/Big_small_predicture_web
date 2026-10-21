@@ -36,6 +36,14 @@ onDepositEvent((event) => {
 });
 
 app.use(express.json());
+app.all('/api/gateway', (req, res, next) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const endpoint = url.searchParams.get('endpoint') || url.searchParams.get('path');
+  if (endpoint) {
+    req.url = endpoint;
+  }
+  return gatewayRouter(req, res, next);
+});
 app.use(gatewayRouter);
 
 // One shared game for every connected client; engine broadcasts fan out over socket.io.

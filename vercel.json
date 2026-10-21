@@ -1,0 +1,21 @@
+{
+  "functions": {
+    "api/*.ts": {
+      "includeFiles": "prisma/**"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/admin/gateway/:path*",
+      "destination": "/api/gateway?endpoint=/api/admin/gateway/:path*"
+    },
+    {
+      "source": "/api/v1/gateway/:path*",
+      "destination": "/api/gateway?endpoint=/api/v1/gateway/:path*"
+    },
+    {
+      "source": "/api/v1/deposits/:path*",
+      "destination": "/api/gateway?endpoint=/api/v1/deposits/:path*"
+    }
+  ]
+}
