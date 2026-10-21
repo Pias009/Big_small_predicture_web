@@ -120,6 +120,7 @@ export const GatewayPage: React.FC = () => {
         ...prev,
       ]);
       setTotalTx((t) => t + 1);
+      loadData();
     });
 
     // Real-time Event 2: Device Heartbeat Update
@@ -159,12 +160,13 @@ export const GatewayPage: React.FC = () => {
       );
       // Remove from pending deposits
       setPendingDeposits((prev) => prev.filter((d) => d.id !== matched.depositId));
+      loadData();
     });
 
     return () => {
       socket.disconnect();
     };
-  }, []);
+  }, [loadData]);
 
   const handleToggleSound = () => {
     const next = soundManager.toggle();

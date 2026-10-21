@@ -29,6 +29,7 @@ import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProble
 import { authUser, balancesOf, credit as walletCredit, debit as walletDebit } from './_wallet.js';
 import { bumpStat, getProfile, statsOf, track } from './_users.js';
 import { readReferralConfig } from './referral.js';
+import { reconcileUserClaim } from '../src/gateway/reconciliation.js';
 
 /** Smallest and largest deposit, in taka. */
 const MIN_DEPOSIT = Number(process.env.DEPOSIT_MIN) || 100;
@@ -364,7 +365,34 @@ const request = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta)
   await kv.rpush(K.requests, req.id);
   await kv.rpush(K.mine(userId), req.id);
   await track(kv, userId, username, 'deposit_request', `${account.method} ৳${amount} · TrxID ${trxId}`, meta);
-  emitDepositEvent({ action: 'deposit_request', id: req.id, userId, username, amount: req.amount, status: 'pending' });
+
+  // Register with MFS Gateway for automatic carrier SMS reconciliation
+  if (account.method === 'bKash' || account.method === 'Nagad' || (account.method as string).toLowerCase().includes('rocket')) {
+    const provider = account.method === 'bKash' ? 'BKASH' : account.method === 'Nagad' ? 'NAGAD' : 'ROCKET';
+    try {
+      const claimResult = await reconcileUserClaim(userId, {
+        provider,
+        targetNumber: account.accountNumber,
+        amount,
+        trxId,
+        senderNumber: sender,
+        userId,
+      });
+
+      if (claimResult.status === 'CLAIMED') {
+        req.status = 'approved';
+        req.credited = amount;
+        req.reviewedAt = new Date().toISOString();
+        req.note = 'Auto-matched via MFS Gateway SMS';
+        await kv.set(K.request(req.id), JSON.stringify(req));
+        await kv.set(K.reviewed(req.id), 'approved');
+      }
+    } catch (e) {
+      console.warn('MFS Gateway sync error:', e);
+    }
+  }
+
+  emitDepositEvent({ action: req.status === 'approved' ? 'deposit_reviewed' : 'deposit_request', id: req.id, userId, username, amount: req.amount, status: req.status, credited: req.credited });
   return ok({ request: req, ...(await mine(kv, userId)) });
 };
 

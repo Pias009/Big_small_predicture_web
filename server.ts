@@ -13,6 +13,7 @@ import { handleUsers } from './api/users.ts';
 import { metaFrom, type ClientMeta } from './api/_store.ts';
 import { registerGatewaySocketServer } from './src/gateway/socket.ts';
 import { gatewayRouter } from './src/gateway/routes.ts';
+import { registerEngineSync } from './src/gateway/bridge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,6 +43,12 @@ app.use(gatewayRouter);
 const engine = new GameEngine(undefined, (interval, startMs) => drawDigit(drawSecret(), interval, startMs));
 engine.subscribe((event, payload) => io.emit(event, payload));
 engine.start();
+
+// Hook gateway real-time balance sync with GameEngine
+registerEngineSync((userId, balance) => {
+  engine.setBalance(userId, balance);
+  io.emit('STATE_SYNC', engine.getFullState(userId));
+});
 
 // REST Endpoints
 app.get('/api/state', (req, res) => {

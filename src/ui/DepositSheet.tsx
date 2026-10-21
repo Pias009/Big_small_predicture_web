@@ -103,7 +103,11 @@ export const DepositSheet: React.FC<{
       const res = await depositApi.request({ ...player, accountId: selected.id, amount, trxId: trxId.trim(), sender: sender.trim() });
       onMine(res);
       setTrxId('');
-      onNotify('success', `Deposit of ${money(amount, 0)} submitted for review`);
+      if (res.request.status === 'approved') {
+        onNotify('success', `Deposit of ${money(amount, 0)} verified and credited instantly!`);
+      } else {
+        onNotify('success', `Deposit of ${money(amount, 0)} submitted for review`);
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not submit the deposit');
     } finally {

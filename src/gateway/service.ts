@@ -135,7 +135,8 @@ export async function confirmPairDevice(input: PairConfirmInput) {
 
   return {
     deviceKey,
-    deviceSecret,
+    deviceSecret: deviceSecretHash,
+    deviceSecretHash,
     deviceId: result.device.id,
     deviceName: result.device.name,
     channelId: result.channel.id,
@@ -313,7 +314,7 @@ export async function regenerateDeviceSecret(deviceId: string) {
     data: { deviceSecretHash: newSecretHash },
   });
 
-  return { deviceSecret: newSecret, deviceSecretHash: newSecretHash };
+  return { deviceSecret: newSecretHash, deviceSecretHash: newSecretHash };
 }
 
 export async function getSimPoolAnalytics() {

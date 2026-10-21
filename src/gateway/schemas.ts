@@ -23,17 +23,23 @@ export const PairConfirmSchema = z.object({
 });
 export type PairConfirmInput = z.infer<typeof PairConfirmSchema>;
 
+export const HeartbeatSimStateSchema = z
+  .object({
+    slot: z.number().int().min(0).max(3).optional(),
+    simSlot: z.number().int().min(0).max(3).optional(),
+    carrier: z.string().max(50).optional(),
+    provider: z.string().max(50).optional(),
+    phoneNumber: z.string().max(30).optional(),
+    signalLevel: z.number().optional(),
+    state: z.string().max(30).optional(),
+  })
+  .passthrough();
+
 export const HeartbeatSchema = z.object({
-  batteryLevel: z.number().int().min(0).max(100),
+  batteryLevel: z.number().min(0).max(100),
   isCharging: z.boolean(),
-  networkType: z.string().min(1).max(30),
-  simStates: z.array(
-    z.object({
-      slot: z.number().int().min(0).max(3),
-      carrier: z.string().min(1).max(30),
-      phoneNumber: z.string().min(6).max(20),
-    })
-  ).default([]),
+  networkType: z.string().max(100).default('WIFI'),
+  simStates: z.array(HeartbeatSimStateSchema).optional().default([]),
 });
 export type HeartbeatInput = z.infer<typeof HeartbeatSchema>;
 
@@ -41,9 +47,9 @@ export const SyncSmsSchema = z.object({
   simSlot: z.number().int().min(0).max(3).default(0),
   provider: ProviderEnum,
   amount: z.number().positive(),
-  trxId: z.string().min(4).max(32),
-  senderNumber: z.string().min(6).max(20),
-  rawMessage: z.string().min(5).max(1000),
+  trxId: z.string().min(4).max(64),
+  senderNumber: z.string().min(6).max(30),
+  rawMessage: z.string().min(5).max(2000),
   receivedAt: z.union([z.number(), z.string()]),
 });
 export type SyncSmsInput = z.infer<typeof SyncSmsSchema>;

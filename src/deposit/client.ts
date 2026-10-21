@@ -156,7 +156,15 @@ export const depositApi = {
   accounts: () => call<{ accounts: DepositAccountPublic[]; limits: DepositLimits }>('accounts'),
   request: async (input: DepositCredentials & { username: string; accountId: string; amount: number; trxId: string; sender: string }) => {
     const res = await call<MyDeposits & { request: DepositRequest }>('request', { body: input });
-    broadcastRequestChange({ action: 'deposit_request', id: res.request.id, userId: input.userId, username: input.username, amount: input.amount, status: 'pending' });
+    broadcastRequestChange({
+      action: res.request.status === 'approved' ? 'deposit_reviewed' : 'deposit_request',
+      id: res.request.id,
+      userId: input.userId,
+      username: input.username,
+      amount: input.amount,
+      status: res.request.status,
+      credited: res.request.credited,
+    });
     return res;
   },
   mine: (c: DepositCredentials) => call<MyDeposits>('mine', { body: c }),

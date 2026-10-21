@@ -1,6 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import { gatewayEvents } from './socket.js';
 import type { SyncSmsInput, ManualMatchInput, SubmitClaimInput } from './schemas.js';
+import { syncBalanceToSiteWallet, syncRejectToSiteWallet } from './bridge.js';
 
 // Redlock-style mutex map for serializing balance updates per user and per TrxId
 const activeLocks = new Map<string, Promise<void>>();
@@ -117,6 +118,9 @@ export async function reconcileIncomingSms(device: { id: string }, payload: Sync
             data: { balance: { increment: amount } },
           });
 
+          // Sync balance to site wallet and legacy queue
+          await syncBalanceToSiteWallet(pending.userId, amount, cleanTrx, provider, pending.id);
+
           // Update channel stats (daily volume + tx count)
           const channel = await tx.paymentChannel.findFirst({
             where: { deviceId: device.id, simSlot },
@@ -132,6 +136,17 @@ export async function reconcileIncomingSms(device: { id: string }, payload: Sync
           }
 
           // Real-time broadcast to admin stream
+          gatewayEvents.emitNewSms({
+            trxId: cleanTrx,
+            provider: provider as any,
+            amount,
+            senderNumber,
+            simSlot,
+            rawMessage,
+            receivedAt: parsedReceivedAt.toISOString(),
+            status: 'MATCHED',
+          });
+
           gatewayEvents.emitTransactionMatched({
             trxId: cleanTrx,
             depositId: pending.id,
@@ -231,6 +246,9 @@ export async function reconcileUserClaim(userId: string, input: SubmitClaimInput
       });
 
       if (existingDeposit) {
+        if (existingDeposit.userId !== userId) {
+          throw new Error('This transaction ID has already been claimed by another user.');
+        }
         if (existingDeposit.status === 'COMPLETED') {
           return {
             success: true,
@@ -239,6 +257,9 @@ export async function reconcileUserClaim(userId: string, input: SubmitClaimInput
             creditedAmount: existingDeposit.expectedAmount,
             message: 'This deposit has already been verified and credited.',
           };
+        }
+        if (existingDeposit.status === 'REJECTED') {
+          throw new Error('This transaction ID was previously reviewed and rejected. Please contact customer support.');
         }
         return {
           success: true,
@@ -288,6 +309,9 @@ export async function reconcileUserClaim(userId: string, input: SubmitClaimInput
           where: { id: userId },
           data: { balance: { increment: amount } },
         });
+
+        // Sync balance to site wallet and legacy queue
+        await syncBalanceToSiteWallet(userId, amount, cleanTrx, provider, deposit.id);
 
         // Emit realtime events
         gatewayEvents.emitTransactionMatched({
@@ -394,6 +418,9 @@ export async function manualMatchTransaction(input: ManualMatchInput, adminUser:
         data: { balance: { increment: creditedAmount } },
       });
 
+      // Sync balance to site wallet and legacy queue
+      await syncBalanceToSiteWallet(deposit.userId, creditedAmount, sms.trxId, sms.provider, deposit.id);
+
       // 6. Record Audit Log
       await tx.adminAuditLog.create({
         data: {
@@ -465,6 +492,9 @@ export async function rejectUserDeposit(depositId: string, reason: string, admin
       amount: deposit.expectedAmount,
       trxId: deposit.submittedTrxId,
     });
+
+    // Synchronize rejection and unlock transaction ID in legacy KV store
+    await syncRejectToSiteWallet(deposit.userId, deposit.submittedTrxId, reason);
 
     return { success: true, depositId };
   });

@@ -58,6 +58,24 @@ export const DeviceSimulatorModal: React.FC<DeviceSimulatorModalProps> = ({
   const [claimTrxId, setClaimTrxId] = useState(smsTrxId);
   const [claimUserId, setClaimUserId] = useState('user-1');
 
+  React.useEffect(() => {
+    if (devices.length > 0) {
+      if (!selectedDeviceId || !devices.some((d) => d.id === selectedDeviceId)) {
+        setSelectedDeviceId(devices[0].id);
+      }
+      if (!hbDeviceKey || !devices.some((d) => d.deviceKey === hbDeviceKey)) {
+        setHbDeviceKey(devices[0].deviceKey);
+      }
+    }
+  }, [devices, selectedDeviceId, hbDeviceKey]);
+
+  React.useEffect(() => {
+    if (initialToken) {
+      setPairToken(initialToken);
+      setActiveTab('pair');
+    }
+  }, [initialToken]);
+
   if (!isOpen) return null;
 
   const currentDevice = devices.find((d) => d.id === selectedDeviceId) || devices[0];

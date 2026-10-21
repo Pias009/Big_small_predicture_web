@@ -77,12 +77,18 @@ export async function verifyDeviceHmac(req: Request, res: Response, next: NextFu
     }
 
     const payload = JSON.stringify(req.body) + timestamp + nonce;
-    const expected = crypto.createHmac('sha256', device.deviceSecretHash).update(payload).digest('hex');
+    const expected1 = crypto.createHmac('sha256', device.deviceSecretHash).update(payload).digest('hex');
+    const secretHash = crypto.createHash('sha256').update(device.deviceSecretHash).digest('hex');
+    const expected2 = crypto.createHmac('sha256', secretHash).update(payload).digest('hex');
 
     const clientBuf = Buffer.from(clientSignature);
-    const expectedBuf = Buffer.from(expected);
+    const expectedBuf1 = Buffer.from(expected1);
+    const expectedBuf2 = Buffer.from(expected2);
 
-    if (clientBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(clientBuf, expectedBuf)) {
+    const match1 = clientBuf.length === expectedBuf1.length && crypto.timingSafeEqual(clientBuf, expectedBuf1);
+    const match2 = clientBuf.length === expectedBuf2.length && crypto.timingSafeEqual(clientBuf, expectedBuf2);
+
+    if (!match1 && !match2) {
       return res.status(401).json({ error: 'Invalid HMAC signature' });
     }
 
