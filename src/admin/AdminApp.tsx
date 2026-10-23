@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   ChevronLeft,
   CreditCard,
+  FlaskConical,
   Footprints,
   Gamepad2,
   KeyRound,
@@ -28,9 +29,11 @@ import { AgentsPage } from './pages/AgentsPage';
 import { RiskPage } from './pages/RiskPage';
 import { RequestsPage } from './pages/RequestsPage';
 import { GatewayPage } from './gateway/GatewayPage';
+import { TestPlayersPage } from './pages/TestPlayersPage';
+import { devToolsEnabled } from './testPlayers';
 import { onRequestChange } from '../deposit/bus';
 
-export type AdminSection = 'overview' | 'game' | 'risk' | 'users' | 'footprints' | 'agents' | 'affiliates' | 'requests' | 'payments' | 'gateway';
+export type AdminSection = 'overview' | 'game' | 'risk' | 'users' | 'footprints' | 'agents' | 'affiliates' | 'requests' | 'payments' | 'gateway' | 'testing';
 
 const NAV: { group: string; items: { id: AdminSection; label: string; icon: React.ReactNode }[] }[] = [
   { group: 'Overview', items: [{ id: 'overview', label: 'Dashboard', icon: <LayoutDashboard className="h-5 w-5" /> }] },
@@ -63,6 +66,8 @@ const NAV: { group: string; items: { id: AdminSection; label: string; icon: Reac
       { id: 'affiliates', label: 'Affiliates', icon: <Share2 className="h-5 w-5" /> },
     ],
   },
+  // Dev tools stay out of the menu on the live site unless opened once with ?dev=1
+  ...(devToolsEnabled() ? [{ group: 'Developer', items: [{ id: 'testing' as const, label: 'Test players', icon: <FlaskConical className="h-5 w-5" /> }] }] : []),
 ];
 const SECTIONS = NAV.flatMap((g) => g.items.map((i) => i.id));
 const LABEL = Object.fromEntries(NAV.flatMap((g) => g.items.map((i) => [i.id, i.label]))) as Record<AdminSection, string>;
@@ -279,6 +284,7 @@ const Shell: React.FC<{ game: React.ReactNode; onBack: () => void; gateMessage: 
             </>
           )}
           {section === 'requests' && <RequestsPage onUser={setUserId} />}
+          {section === 'testing' && <TestPlayersPage />}
           {section === 'gateway' && (
             <>
               <PageHeader

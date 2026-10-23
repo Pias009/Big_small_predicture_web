@@ -2,6 +2,7 @@ import { prisma } from '../lib/prisma.js';
 import { gatewayEvents } from './socket.js';
 import type { SyncSmsInput, ManualMatchInput, SubmitClaimInput } from './schemas.js';
 import { syncBalanceToSiteWallet, syncRejectToSiteWallet } from './bridge.js';
+import { mongoSyncSms, mongoSyncDeposit, mongoSyncUser, mongoSyncAudit } from './mongoSync.js';
 
 // Redlock-style mutex map for serializing balance updates per user and per TrxId
 const activeLocks = new Map<string, Promise<void>>();
@@ -112,6 +113,9 @@ export async function reconcileIncomingSms(device: { id: string }, payload: Sync
             data: { status: 'COMPLETED' },
           });
 
+          mongoSyncSms(sms);
+          mongoSyncDeposit({ ...pending, status: 'COMPLETED' });
+
           // Atomically update user balance
           const updatedUser = await tx.user.update({
             where: { id: pending.userId },
@@ -184,6 +188,8 @@ export async function reconcileIncomingSms(device: { id: string }, payload: Sync
           status: 'UNCLAIMED',
         },
       });
+
+      mongoSyncSms(unclaimed);
 
       // Update channel daily volume + tx count
       const channel = await tx.paymentChannel.findFirst({
@@ -304,6 +310,9 @@ export async function reconcileUserClaim(userId: string, input: SubmitClaimInput
           },
         });
 
+        mongoSyncDeposit(deposit);
+        mongoSyncSms({ ...unclaimedSms, status: 'MATCHED', matchedDepositId: deposit.id });
+
         // Credit user balance
         await tx.user.update({
           where: { id: userId },
@@ -347,6 +356,8 @@ export async function reconcileUserClaim(userId: string, input: SubmitClaimInput
           expiresAt,
         },
       });
+
+      mongoSyncDeposit(deposit);
 
       return {
         success: true,
@@ -422,7 +433,7 @@ export async function manualMatchTransaction(input: ManualMatchInput, adminUser:
       await syncBalanceToSiteWallet(deposit.userId, creditedAmount, sms.trxId, sms.provider, deposit.id);
 
       // 6. Record Audit Log
-      await tx.adminAuditLog.create({
+      const audit = await tx.adminAuditLog.create({
         data: {
           action: 'MANUAL_FORCE_MATCH',
           targetType: 'DEPOSIT_RECONCILIATION',
@@ -431,6 +442,10 @@ export async function manualMatchTransaction(input: ManualMatchInput, adminUser:
           adminNote: `Force matched SMS ${sms.trxId} (৳${creditedAmount}) with deposit ${deposit.id}. Note: ${adminNote}`,
         },
       });
+
+      mongoSyncSms({ ...sms, status: 'MATCHED', matchedDepositId: deposit.id });
+      mongoSyncDeposit({ ...deposit, status: 'COMPLETED' });
+      mongoSyncAudit(audit);
 
       // 7. Emit real-time broadcasts
       gatewayEvents.emitTransactionMatched({
@@ -476,7 +491,7 @@ export async function rejectUserDeposit(depositId: string, reason: string, admin
       data: { status: 'REJECTED' },
     });
 
-    await tx.adminAuditLog.create({
+    const audit = await tx.adminAuditLog.create({
       data: {
         action: 'REJECT_DEPOSIT_CLAIM',
         targetType: 'USER_DEPOSIT',
@@ -485,6 +500,9 @@ export async function rejectUserDeposit(depositId: string, reason: string, admin
         adminNote: reason,
       },
     });
+
+    mongoSyncDeposit({ ...deposit, status: 'REJECTED' });
+    mongoSyncAudit(audit);
 
     gatewayEvents.emitDepositStatusChanged(depositId, {
       depositId,

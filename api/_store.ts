@@ -2,13 +2,15 @@
  * Key-value storage shared by the API routes (the leading underscore keeps Vercel from serving
  * this file as a route).
  *
- * Upstash Redis when KV_REST_API_URL + KV_REST_API_TOKEN (or UPSTASH_REDIS_REST_URL +
- * UPSTASH_REDIS_REST_TOKEN) are set, which Vercel needs; otherwise data/store.json for the Node
- * server. On Vercel without Redis it falls back to memory, which each function instance keeps to
- * itself and loses on cold start, so nothing is really shared.
+ * Supports MongoDB Atlas, Upstash Redis, Local file (data/store.json), and In-Memory fallback.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import 'dotenv/config';
+import { config as configDotenv } from 'dotenv';
+configDotenv({ path: 'atlas-credentials.env' });
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { MongoClient, type Db, type Collection } from 'mongodb';
 
 export interface KV {
   get(key: string): Promise<string | null>;
@@ -32,7 +34,354 @@ export interface KV {
   zcard(key: string): Promise<number>;
 }
 
-export type StorageKind = 'redis' | 'file' | 'memory';
+export type StorageKind = 'mongodb' | 'redis' | 'file' | 'memory';
+
+interface KVDoc {
+  _id: string;
+  type: 'string' | 'list' | 'zset';
+  value?: any;
+  entries?: Array<{ member: string; score: number }>;
+  expiresAt?: Date | null;
+  updatedAt?: Date;
+}
+
+// Global MongoDB singleton state
+let globalMongoClient: MongoClient | null = null;
+let globalMongoDb: Db | null = null;
+let globalMongoCol: Collection<KVDoc> | null = null;
+let mongoInitPromise: Promise<Collection<KVDoc>> | null = null;
+
+export async function getMongoDb(): Promise<Db | null> {
+  const uri = process.env.MONGODB_URI || process.env.MONGODB_URL || process.env.MONGO_URL;
+  if (!uri) return null;
+  if (globalMongoDb) return globalMongoDb;
+  await getMongoCol(uri);
+  return globalMongoDb;
+}
+
+async function getMongoCol(uri?: string, customDb?: string): Promise<Collection<KVDoc>> {
+  if (globalMongoCol) return globalMongoCol;
+  if (mongoInitPromise) return mongoInitPromise;
+
+  const mongoUri = uri || process.env.MONGODB_URI || process.env.MONGODB_URL || process.env.MONGO_URL;
+  if (!mongoUri) throw new Error('MONGODB_URI is not configured');
+
+  mongoInitPromise = (async () => {
+    try {
+      const client = new MongoClient(mongoUri, {
+        serverSelectionTimeoutMS: 8000,
+        maxPoolSize: 20,
+      });
+      await client.connect();
+      globalMongoClient = client;
+
+      // Extract DB name from URI or fallback to big_small_app
+      let dbName = customDb || 'big_small_app';
+      try {
+        const parsed = new URL(mongoUri.replace(/^mongodb\+srv:\/\//, 'http://'));
+        const pathPart = parsed.pathname.replace(/^\//, '').split('?')[0];
+        if (pathPart) dbName = pathPart;
+      } catch {
+        // use default
+      }
+
+      globalMongoDb = client.db(dbName);
+      globalMongoCol = globalMongoDb.collection<KVDoc>('app_kv');
+
+      // Ensure TTL index for auto-expiring keys
+      globalMongoCol
+        .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0, sparse: true })
+        .catch((e) => console.warn('[mongodb] index creation warning:', e.message));
+
+      // Auto migrate local store if MongoDB app_kv collection is empty
+      try {
+        const count = await globalMongoCol.estimatedDocumentCount();
+        if (count === 0) {
+          const storeFile = path.resolve('data/store.json');
+          if (existsSync(storeFile)) {
+            const raw = JSON.parse(readFileSync(storeFile, 'utf8'));
+            const data = raw.data || {};
+            const expires = raw.expires || {};
+            const now = Date.now();
+            const operations: any[] = [];
+
+            for (const [k, v] of Object.entries(data)) {
+              const exp = expires[k];
+              if (exp && exp <= now) continue;
+              const expiresAt = exp ? new Date(exp) : null;
+
+              if (Array.isArray(v)) {
+                operations.push({
+                  updateOne: {
+                    filter: { _id: k },
+                    update: { $set: { type: 'list', value: v, expiresAt, updatedAt: new Date() } },
+                    upsert: true,
+                  },
+                });
+              } else if (v && typeof v === 'object') {
+                const entries = Object.entries(v).map(([member, score]) => ({ member, score: Number(score) }));
+                operations.push({
+                  updateOne: {
+                    filter: { _id: k },
+                    update: { $set: { type: 'zset', entries, expiresAt, updatedAt: new Date() } },
+                    upsert: true,
+                  },
+                });
+              } else {
+                operations.push({
+                  updateOne: {
+                    filter: { _id: k },
+                    update: { $set: { type: 'string', value: String(v), expiresAt, updatedAt: new Date() } },
+                    upsert: true,
+                  },
+                });
+              }
+            }
+
+            if (operations.length > 0) {
+              await globalMongoCol.bulkWrite(operations);
+              console.log(`[mongodb] Migrated ${operations.length} keys from local store.json to MongoDB Atlas!`);
+            }
+          }
+        }
+      } catch (migrationErr: any) {
+        console.warn('[mongodb] Store migration warning:', migrationErr?.message);
+      }
+
+      console.log(`[mongodb] Connected successfully to MongoDB Atlas database "${dbName}"`);
+      return globalMongoCol;
+    } catch (err: any) {
+      mongoInitPromise = null;
+      console.error('[mongodb] Failed to connect to MongoDB Atlas:', err?.message);
+      throw err;
+    }
+  })();
+
+  return mongoInitPromise;
+}
+
+const slice = (l: string[], a: number, b: number) =>
+  l.slice(a < 0 ? Math.max(0, l.length + a) : a, b < 0 ? l.length + b + 1 : b + 1);
+
+const mongoKV = (uri: string, customDb?: string): KV => {
+  // Trigger connection early in the background
+  getMongoCol(uri, customDb).catch(() => {});
+
+  return {
+    get: async (k: string) => {
+      const col = await getMongoCol(uri, customDb);
+      const now = new Date();
+      const doc = await col.findOne({ _id: k });
+      if (!doc) return null;
+      if (doc.expiresAt && doc.expiresAt <= now) {
+        col.deleteOne({ _id: k }).catch(() => {});
+        return null;
+      }
+      return typeof doc.value === 'string' ? doc.value : null;
+    },
+
+    mget: async (keys: string[]) => {
+      if (!keys.length) return [];
+      const col = await getMongoCol(uri, customDb);
+      const now = new Date();
+      const docs = await col.find({ _id: { $in: keys } }).toArray();
+      const map = new Map<string, string>();
+      for (const doc of docs) {
+        if (doc.expiresAt && doc.expiresAt <= now) continue;
+        if (typeof doc.value === 'string') {
+          map.set(doc._id, doc.value);
+        }
+      }
+      return keys.map((k) => map.get(k) ?? null);
+    },
+
+    set: async (k: string, value: string, ttl?: number) => {
+      const col = await getMongoCol(uri, customDb);
+      await col.updateOne(
+        { _id: k },
+        {
+          $set: {
+            type: 'string',
+            value: String(value),
+            expiresAt: ttl ? new Date(Date.now() + ttl * 1000) : null,
+            updatedAt: new Date(),
+          },
+          $unset: { entries: '' },
+        },
+        { upsert: true }
+      );
+    },
+
+    setnx: async (k: string, value: string, ttl?: number) => {
+      const col = await getMongoCol(uri, customDb);
+      const now = new Date();
+      await col.deleteOne({ _id: k, expiresAt: { $ne: null, $lte: now } });
+      const res = await col.updateOne(
+        { _id: k },
+        {
+          $setOnInsert: {
+            type: 'string',
+            value: String(value),
+            expiresAt: ttl ? new Date(Date.now() + ttl * 1000) : null,
+            updatedAt: new Date(),
+          },
+        },
+        { upsert: true }
+      );
+      return res.upsertedCount > 0;
+    },
+
+    del: async (k: string) => {
+      const col = await getMongoCol(uri, customDb);
+      await col.deleteOne({ _id: k });
+    },
+
+    expire: async (k: string, ttl: number) => {
+      const col = await getMongoCol(uri, customDb);
+      await col.updateOne(
+        { _id: k },
+        { $set: { expiresAt: new Date(Date.now() + ttl * 1000), updatedAt: new Date() } }
+      );
+    },
+
+    rpush: async (k: string, value: string) => {
+      const col = await getMongoCol(uri, customDb);
+      await col.updateOne(
+        { _id: k },
+        {
+          $set: { type: 'list', updatedAt: new Date() },
+          $push: { value: String(value) } as any,
+        },
+        { upsert: true }
+      );
+    },
+
+    lpush: async (k: string, value: string) => {
+      const col = await getMongoCol(uri, customDb);
+      await col.updateOne(
+        { _id: k },
+        {
+          $set: { type: 'list', updatedAt: new Date() },
+          $push: { value: { $each: [String(value)], $position: 0 } } as any,
+        },
+        { upsert: true }
+      );
+    },
+
+    ltrim: async (k: string, start: number, stop: number) => {
+      const col = await getMongoCol(uri, customDb);
+      const doc = await col.findOne({ _id: k });
+      if (!doc || !Array.isArray(doc.value)) return;
+      const trimmed = slice(doc.value, start, stop);
+      await col.updateOne({ _id: k }, { $set: { value: trimmed, updatedAt: new Date() } });
+    },
+
+    lrange: async (k: string, start = 0, stop = -1) => {
+      const col = await getMongoCol(uri, customDb);
+      const now = new Date();
+      const doc = await col.findOne({ _id: k });
+      if (!doc || !Array.isArray(doc.value)) return [];
+      if (doc.expiresAt && doc.expiresAt <= now) {
+        col.deleteOne({ _id: k }).catch(() => {});
+        return [];
+      }
+      return slice(doc.value, start, stop);
+    },
+
+    incrby: async (k: string, n: number) => {
+      const col = await getMongoCol(uri, customDb);
+      const now = new Date();
+      await col.deleteOne({ _id: k, expiresAt: { $ne: null, $lte: now } });
+      await col.findOneAndUpdate(
+        { _id: k },
+        [
+          {
+            $set: {
+              value: {
+                $toString: {
+                  $add: [
+                    { $toDouble: { $ifNull: ['$value', '0'] } },
+                    Math.round(n),
+                  ],
+                },
+              },
+              type: 'string',
+              expiresAt: null,
+              updatedAt: '$$NOW',
+            },
+          },
+        ],
+        { upsert: true }
+      );
+    },
+
+    incrbyGet: async (k: string, n: number) => {
+      const col = await getMongoCol(uri, customDb);
+      const now = new Date();
+      await col.deleteOne({ _id: k, expiresAt: { $ne: null, $lte: now } });
+      const res = await col.findOneAndUpdate(
+        { _id: k },
+        [
+          {
+            $set: {
+              value: {
+                $toString: {
+                  $add: [
+                    { $toDouble: { $ifNull: ['$value', '0'] } },
+                    Math.round(n),
+                  ],
+                },
+              },
+              type: 'string',
+              expiresAt: null,
+              updatedAt: '$$NOW',
+            },
+          },
+        ],
+        { upsert: true, returnDocument: 'after' }
+      );
+      return Number(res?.value || 0);
+    },
+
+    getdel: async (k: string) => {
+      const col = await getMongoCol(uri, customDb);
+      const doc = await col.findOneAndDelete({ _id: k });
+      if (!doc) return null;
+      if (doc.expiresAt && doc.expiresAt <= new Date()) return null;
+      return typeof doc.value === 'string' ? doc.value : null;
+    },
+
+    zadd: async (k: string, score: number, member: string) => {
+      const col = await getMongoCol(uri, customDb);
+      await col.updateOne({ _id: k }, { $pull: { entries: { member } } });
+      await col.updateOne(
+        { _id: k },
+        {
+          $set: { type: 'zset', updatedAt: new Date() },
+          $push: { entries: { member, score } },
+        },
+        { upsert: true }
+      );
+    },
+
+    zremrangebyscore: async (k: string, min: number, max: number) => {
+      const col = await getMongoCol(uri, customDb);
+      await col.updateOne(
+        { _id: k },
+        {
+          $pull: { entries: { score: { $gte: min, $lte: max } } },
+          $set: { updatedAt: new Date() },
+        }
+      );
+    },
+
+    zcard: async (k: string) => {
+      const col = await getMongoCol(uri, customDb);
+      const doc = await col.findOne({ _id: k }, { projection: { entries: 1 } });
+      return Array.isArray(doc?.entries) ? doc.entries.length : 0;
+    },
+  };
+};
 
 const redisKV = (url: string, token: string): KV => {
   const cmd = async (...args: (string | number)[]): Promise<any> => {
@@ -110,8 +459,6 @@ const memoryKV = (file?: string, legacyFile?: string): KV => {
     else delete expires[k];
     save();
   };
-  // Redis-style indexes: negative counts from the end, stop inclusive
-  const slice = (l: string[], a: number, b: number) => l.slice(a < 0 ? Math.max(0, l.length + a) : a, b < 0 ? l.length + b + 1 : b + 1);
   return {
     get: async (k) => str(k),
     mget: async (ks) => ks.map(str),
@@ -177,12 +524,27 @@ let store: { kv: KV; kind: StorageKind } | null = null;
 
 export const getStore = () => {
   if (store) return store;
+
+  const mongoUri = process.env.MONGODB_URI || process.env.MONGODB_URL || process.env.MONGO_URL;
+  if (mongoUri) {
+    store = { kv: mongoKV(mongoUri), kind: 'mongodb' };
+    return store;
+  }
+
   const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
   const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (url && token) store = { kv: redisKV(url, token), kind: 'redis' };
-  // Vercel's filesystem is read-only and per-instance: without Redis nothing survives
-  else if (process.env.VERCEL) store = { kv: memoryKV(), kind: 'memory' };
-  else store = { kv: memoryKV(path.resolve('data/store.json'), path.resolve('data/referrals.json')), kind: 'file' };
+  if (url && token) {
+    store = { kv: redisKV(url, token), kind: 'redis' };
+    return store;
+  }
+
+  // Vercel's filesystem is read-only and per-instance: without Redis/MongoDB nothing survives
+  if (process.env.VERCEL) {
+    store = { kv: memoryKV(), kind: 'memory' };
+  } else {
+    store = { kv: memoryKV(path.resolve('data/store.json'), path.resolve('data/referrals.json')), kind: 'file' };
+  }
+
   return store;
 };
 
@@ -221,9 +583,12 @@ export const storageProblem = (): string | null => {
   if (process.env.VERCEL && !process.env.DRAW_SECRET) {
     return 'DRAW_SECRET is not set, so anyone with the code could work out results in advance. Add a long random DRAW_SECRET in Vercel (set it once, never change it) and redeploy.';
   }
-  if (getStore().kind !== 'memory') return null;
+  const currentStore = getStore();
+  if (currentStore.kind === 'mongodb') return null;
+  if (currentStore.kind === 'redis') return null;
+  if (currentStore.kind === 'file') return null;
   if (process.env.REDIS_URL || process.env.KV_URL) {
-    return 'Found REDIS_URL but no REST credentials. Connect Upstash Redis (it adds KV_REST_API_URL and KV_REST_API_TOKEN) and redeploy.';
+    return 'Found REDIS_URL but no REST credentials. Connect Upstash Redis (it adds KV_REST_API_URL and KV_REST_API_TOKEN) or set MONGODB_URI and redeploy.';
   }
-  return 'No database connected, so players on different devices are not shared. Connect Upstash Redis to this Vercel project (Storage → Upstash) and redeploy.';
+  return 'No persistent cloud database connected, so players on different devices are not shared. Connect MongoDB Atlas (MONGODB_URI) and redeploy.';
 };

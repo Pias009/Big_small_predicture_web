@@ -1,3 +1,6 @@
+import 'dotenv/config';
+import { config as configDotenv } from 'dotenv';
+configDotenv({ path: 'atlas-credentials.env' });
 import express from 'express';
 import http from 'http';
 import { Server as SocketIOServer } from 'socket.io';

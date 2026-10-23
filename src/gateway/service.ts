@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { prisma } from '../lib/prisma.js';
 import { gatewayEvents } from './socket.js';
 import { getStore } from '../../api/_store.js';
+import { mongoSyncDevice, mongoSyncChannel, mongoSyncAudit } from './mongoSync.js';
 import type {
   InitPairDeviceInput,
   PairConfirmInput,
@@ -158,8 +159,11 @@ export async function confirmPairDevice(input: PairConfirmInput) {
     console.warn('[gateway] Prisma transaction fallback:', err);
   }
 
-  // Persist device to KV store as serverless fallback
+  // Persist device to KV store and MongoDB as durable fallback
   try {
+    if (result?.device) mongoSyncDevice(result.device);
+    if (result?.channel) mongoSyncChannel(result.channel);
+
     const { kv } = getStore();
     await kv.set(
       `gw:dev:${deviceKey}`,
@@ -214,6 +218,8 @@ export async function processHeartbeat(deviceKey: string, input: HeartbeatInput)
       lastHeartbeat: now,
     },
   });
+
+  mongoSyncDevice(updated);
 
   // Real-time broadcast
   gatewayEvents.emitDeviceHeartbeat({
