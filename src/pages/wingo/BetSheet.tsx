@@ -6,7 +6,7 @@ import { isNumberPick, pickLabel, colorsOf } from '../../engine/wingo';
 import { INTERVAL_NAMES, money } from '../../ui/format';
 
 export const MULTIPLIERS = [1, 5, 10, 20, 50, 100];
-const BASE_AMOUNTS = [1, 5, 20, 50, 100];
+const BASE_AMOUNTS = [1, 5, 10, 20, 50, 100];
 
 /** Header colour for each pick. */
 /** `text` is the readable label colour on that gradient (neon green needs dark text). */
@@ -56,7 +56,7 @@ export const BetSheet: React.FC<BetSheetProps> = ({ pick, interval, balance, def
   const tooMuch = total > balance;
 
   const chip = (on: boolean, compact = false) =>
-    `h-9 rounded-lg text-sm font-bold transition-colors ${compact ? 'min-w-11 px-2' : 'min-w-12 px-3'} ${
+    `h-9 rounded-lg text-sm font-bold transition-colors ${compact ? 'min-w-9 sm:min-w-10 px-2' : 'min-w-11 sm:min-w-12 px-3'} ${
       on ? `bg-gradient-to-b ${theme.button} ${theme.text} shadow` : 'bg-page text-ink-soft hover:bg-line'
     }`;
 
@@ -79,7 +79,7 @@ export const BetSheet: React.FC<BetSheetProps> = ({ pick, interval, balance, def
       <div className="space-y-4 px-4 pb-4">
         <div className="flex items-center justify-between gap-3">
           <span className="text-[15px] font-semibold text-ink">Balance</span>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap justify-end gap-1.5">
             {BASE_AMOUNTS.map((b) => (
               <button key={b} onClick={() => setBase(b)} aria-pressed={base === b} className={chip(base === b, true)}>
                 {b}
