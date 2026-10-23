@@ -11,7 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "sim": "tsx sim/run.ts",
-    "audit": "tsx sim/audit.ts"
+    "audit": "tsx sim/audit.ts",
+    "test:e2e": "tsx sim/test_localhost_e2e.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
