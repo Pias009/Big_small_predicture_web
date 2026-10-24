@@ -122,7 +122,7 @@ io.on('connection', (socket) => {
 
   socket.on(
     'ADMIN_UPDATE_SETTINGS',
-    (payload: { houseCutPercent?: number; marketBotsEnabled?: boolean }) => {
+    (payload: { houseCutPercent?: number; marketBotsEnabled?: boolean; houseRisk?: any }) => {
       engine.updateSettings(payload);
     }
   );

@@ -25,6 +25,7 @@ import type {
 import type { LiveBoard } from '../live/board';
 import { periodOf } from '../engine/wingo';
 import { SharedTableControls, type SharedTableProps } from './SharedTableControls';
+import { HouseRiskControlCard } from './HouseRiskControlCard';
 
 interface AdminDashboardProps {
   activeInterval: IntervalSeconds;
@@ -458,6 +459,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 50%-60% HOUSE RETENTION & 12H BANKROLL GOVERNOR (USER RULES) */}
+      <HouseRiskControlCard
+        settings={settings.houseRisk}
+        rolling12h={stats.rolling12h}
+        riskReason={liveFeed?.riskReason}
+        onUpdateSettings={onUpdateSettings}
+      />
 
       {/* ALGORITHM SUGGESTION / AI RISK OPTIMIZER CARD */}
       <div className="bg-gradient-to-r from-purple-950/40 via-slate-900 to-indigo-950/40 border-2 border-purple-500/40 rounded-2xl p-4 sm:p-5 shadow-xl relative overflow-hidden">

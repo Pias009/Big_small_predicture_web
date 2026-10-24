@@ -100,6 +100,30 @@ export interface AdminLiveFeedPayload {
   autoSelectedWinner: Choice;
   override?: { choice: Choice | null; digit: number | null } | null;
   algoSuggestion?: { choice: Choice; digit: number; maxProfit: number; minLiability: number } | null;
+  riskReason?: string;
+}
+
+export interface HouseRiskSettings {
+  targetHouseMarginPercent: number; // default 55% (50% - 60% range)
+  minHouseMarginPercent: number; // default 50%
+  maxHouseMarginPercent: number; // default 60%
+  heavyBetThreshold: number; // default 500 BDT
+  twelveHourCushionPercent: number; // default 20%
+  cushionTightenThreshold: number; // default 10%
+  cushionEmergencyThreshold: number; // default 5%
+  favorSmallPlayers: boolean; // default true
+}
+
+export interface Rolling12hStats {
+  windowStartMs: number;
+  windowVolume: number;
+  windowHouseProfit: number;
+  cushionTotal: number;
+  cushionRemaining: number;
+  cushionPercentLeft: number;
+  status: 'HEALTHY' | 'TIGHTENING' | 'EMERGENCY_LOCKDOWN';
+  houseWinRate: number;
+  lastCycleProfit: number;
 }
 
 export interface GameSettings {
@@ -109,6 +133,7 @@ export interface GameSettings {
   manualOverrideDigit?: Record<IntervalSeconds, number | null>;
   isPaused: Record<IntervalSeconds, boolean>;
   marketBotsEnabled: boolean;
+  houseRisk?: HouseRiskSettings;
 }
 
 export interface PlatformStats {
@@ -116,6 +141,7 @@ export interface PlatformStats {
   netAdminProfit: number;
   activePlayers: number;
   currentOpenLiability: number;
+  rolling12h?: Rolling12hStats;
 }
 
 export interface StateSyncPayload {

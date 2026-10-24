@@ -445,6 +445,7 @@ export default function App() {
         netAdminProfit: liveAdmin.stats.netProfit,
         activePlayers: board.online,
         currentOpenLiability: Math.max(liability.liabilityBig, liability.liabilitySmall),
+        rolling12h: liveAdmin.rolling12h,
       },
       feed: {
         intervalSeconds: activeInterval,
@@ -827,13 +828,28 @@ export default function App() {
               <AdminDashboard
                 activeInterval={activeInterval}
                 currentRound={adminView.round}
-                settings={settings}
+                settings={clockMode && liveAdmin?.houseRisk ? { ...settings, houseRisk: liveAdmin.houseRisk } : settings}
                 stats={adminView.stats}
                 liveFeed={adminView.feed}
                 liveBoard={liveBoard}
                 roundsAudit={adminView.audit}
                 activeOverride={activeOverride}
-                onUpdateSettings={(s) => socketRef.current?.emit('ADMIN_UPDATE_SETTINGS', { ...s, activeInterval })}
+                onUpdateSettings={async (s) => {
+                  if (clockMode) {
+                    try {
+                      await liveApi.settings({ ...s, interval: activeInterval }, storedAdminKey());
+                      if (s.houseRisk) {
+                        setLiveAdmin((a) => (a ? { ...a, houseRisk: { ...a.houseRisk, ...s.houseRisk } as any } : a));
+                        setSettings((prev) => ({ ...prev, houseRisk: { ...prev.houseRisk, ...s.houseRisk } as any }));
+                      }
+                      pollNow.current();
+                    } catch (err) {
+                      console.error('Failed to update settings in clock mode:', err);
+                    }
+                  } else {
+                    socketRef.current?.emit('ADMIN_UPDATE_SETTINGS', { ...s, activeInterval });
+                  }
+                }}
                 onTogglePause={() => socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval })}
                 onForceOutcome={handleForceOutcome}
                 sharedTable={

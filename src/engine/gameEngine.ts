@@ -19,6 +19,14 @@ import type {
   StateSyncPayload,
 } from '../types/game.ts';
 import { FIXED_ODDS, payoutMultiplier } from './wingo.ts';
+import {
+  DEFAULT_HOUSE_RISK_SETTINGS,
+  initialRolling12hStats,
+  resolveRiskOptimizedDigit,
+  update12hRollingBankroll,
+  type HouseRiskSettings,
+  type Rolling12hStats,
+} from './houseRiskEngine.ts';
 
 export const INTERVALS: IntervalSeconds[] = [30, 60, 180, 300];
 
@@ -68,18 +76,18 @@ export class GameEngine {
   private readonly users = new Map<string, User>();
   readonly settings: GameSettings = {
     houseCutPercent: 5.0,
-    // Results always come from the draw; the other modes no longer exist on the server
     adminMode: 'PARI_MUTUEL_PURE',
     manualOverrideChoice: { 30: null, 60: null, 180: null, 300: null },
     isPaused: { 30: false, 60: false, 180: false, 300: false },
-    // Off by default so pools and the live feed only show real players' bets
     marketBotsEnabled: false,
+    houseRisk: { ...DEFAULT_HOUSE_RISK_SETTINGS },
   };
   private readonly stats: PlatformStats = {
     totalVolume: 0,
     netAdminProfit: 0,
     activePlayers: 0,
     currentOpenLiability: 0.0,
+    rolling12h: initialRolling12hStats(),
   };
   private readonly activeRounds = new Map<IntervalSeconds, Round>();
   private readonly recentHistory = new Map<IntervalSeconds, Round[]>();
@@ -214,21 +222,18 @@ export class GameEngine {
     const liabilityBig = totalBigStake * odds.multBig;
     const liabilitySmall = totalSmallStake * odds.multSmall;
 
-    // Calculate payouts for each digit 0..9 across all roundBets
-    let bestDigit = 0;
-    let minPayout = Infinity;
-    for (let d = 0; d < 10; d++) {
-      const p = roundBets.reduce((sum, b) => sum + payoutMultiplier(b.choice, d) * b.amount, 0);
-      if (p < minPayout) {
-        minPayout = p;
-        bestDigit = d;
-      }
-    }
-    const algoWinner: Choice = bestDigit >= 5 ? 'BIG' : 'SMALL';
-    const algoProfit = Number((currentPool - (minPayout === Infinity ? 0 : minPayout)).toFixed(2));
-
     const overrideChoice = this.settings.manualOverrideChoice[interval] ?? null;
     const overrideDigit = this.settings.manualOverrideDigit?.[interval] ?? null;
+
+    const naturalDigit = round ? this.draw(interval, Date.parse(round.starts_at)) : 0;
+    const riskResult = resolveRiskOptimizedDigit(
+      roundBets.map((b) => ({ userId: b.user_id, choice: b.choice, amount: b.amount })),
+      naturalDigit,
+      this.settings.houseRisk,
+      this.stats.rolling12h,
+      { digit: overrideDigit, choice: overrideChoice }
+    );
+    const algoWinner: Choice = riskResult.digit >= 5 ? 'BIG' : 'SMALL';
 
     return {
       intervalSeconds: interval,
@@ -241,10 +246,11 @@ export class GameEngine {
       override: overrideChoice || overrideDigit !== null ? { choice: overrideChoice, digit: overrideDigit } : null,
       algoSuggestion: {
         choice: algoWinner,
-        digit: bestDigit,
-        maxProfit: algoProfit,
-        minLiability: Number((minPayout === Infinity ? 0 : minPayout).toFixed(2)),
+        digit: riskResult.digit,
+        maxProfit: Number(riskResult.houseProfit.toFixed(2)),
+        minLiability: Number(riskResult.payout.toFixed(2)),
       },
+      riskReason: riskResult.reason,
     };
   }
 
@@ -275,54 +281,24 @@ export class GameEngine {
     const roundBets = this.betsLedger.filter((b) => b.round_id === round.id);
     const { multBig, multSmall } = this.calculateOdds(interval);
 
-    let winningDigit: number;
-    let settledBy: 'algorithm' | 'admin_override' = 'algorithm';
     const overrideDigit = this.settings.manualOverrideDigit?.[interval];
     const overrideChoice = this.settings.manualOverrideChoice?.[interval];
+    const naturalDigit = this.draw(interval, Date.parse(round.starts_at));
 
-    if (overrideDigit !== null && overrideDigit !== undefined) {
-      winningDigit = overrideDigit;
-      settledBy = 'admin_override';
-      if (this.settings.manualOverrideDigit) this.settings.manualOverrideDigit[interval] = null;
-    } else if (overrideChoice) {
-      const candidates = overrideChoice === 'BIG' ? [5, 6, 7, 8, 9] : [0, 1, 2, 3, 4];
-      let best = candidates[0];
-      let minP = Infinity;
-      for (const d of candidates) {
-        const p = roundBets.reduce((sum, b) => sum + payoutMultiplier(b.choice, d) * b.amount, 0);
-        if (p < minP) {
-          minP = p;
-          best = d;
-        }
-      }
-      winningDigit = best;
-      settledBy = 'admin_override';
-      this.settings.manualOverrideChoice[interval] = null;
-    } else {
-      const naturalDigit = this.draw(interval, Date.parse(round.starts_at));
-      const pool = roundBets.reduce((s, b) => s + b.amount, 0);
-      const naturalPayout = roundBets.reduce((sum, b) => sum + payoutMultiplier(b.choice, naturalDigit) * b.amount, 0);
+    const riskResult = resolveRiskOptimizedDigit(
+      roundBets.map((b) => ({ userId: b.user_id, choice: b.choice, amount: b.amount })),
+      naturalDigit,
+      this.settings.houseRisk,
+      this.stats.rolling12h,
+      { digit: overrideDigit, choice: overrideChoice }
+    );
 
-      // Best Random protection: ensure admin does not go into minus.
-      // If natural draw would cause house loss, pick the outcome where user payouts are lowest (less side wins).
-      if (roundBets.length > 0 && pool - naturalPayout < 0) {
-        let minP = Infinity;
-        const candidates: number[] = [];
-        for (let d = 0; d < 10; d++) {
-          const p = roundBets.reduce((sum, b) => sum + payoutMultiplier(b.choice, d) * b.amount, 0);
-          if (p < minP) {
-            minP = p;
-            candidates.length = 0;
-            candidates.push(d);
-          } else if (p === minP) {
-            candidates.push(d);
-          }
-        }
-        winningDigit = candidates[Math.floor(Math.random() * candidates.length)];
-      } else {
-        winningDigit = naturalDigit;
-      }
-    }
+    const winningDigit = riskResult.digit;
+    const settledBy = riskResult.settledBy;
+
+    // Reset one-time overrides after settlement
+    if (this.settings.manualOverrideDigit) this.settings.manualOverrideDigit[interval] = null;
+    if (this.settings.manualOverrideChoice) this.settings.manualOverrideChoice[interval] = null;
 
     const winningChoice: Choice = winningDigit >= 5 ? 'BIG' : 'SMALL';
     const winningMultiplier = winningChoice === 'BIG' ? multBig : multSmall;
@@ -371,6 +347,15 @@ export class GameEngine {
 
     this.stats.totalVolume = Number((this.stats.totalVolume + userBetsTotal).toFixed(2));
     this.stats.netAdminProfit = Number((this.stats.netAdminProfit + houseProfit).toFixed(2));
+    if (this.stats.rolling12h) {
+      this.stats.rolling12h = update12hRollingBankroll(
+        this.stats.rolling12h,
+        userBetsTotal,
+        houseProfit,
+        Date.now(),
+        this.settings.houseRisk
+      );
+    }
 
     const historyList = this.recentHistory.get(interval) || [];
     historyList.unshift({ ...round });
@@ -529,11 +514,21 @@ export class GameEngine {
     return { ok: true, bet, updatedBalance: user.balance };
   }
 
-  updateSettings(payload: { houseCutPercent?: number; marketBotsEnabled?: boolean }) {
+  updateSettings(payload: {
+    houseCutPercent?: number;
+    marketBotsEnabled?: boolean;
+    houseRisk?: Partial<HouseRiskSettings>;
+  }) {
     if (payload.houseCutPercent !== undefined) {
       this.settings.houseCutPercent = Math.min(Math.max(Number(payload.houseCutPercent), 1.0), 20.0);
     }
     if (payload.marketBotsEnabled !== undefined) this.settings.marketBotsEnabled = payload.marketBotsEnabled;
+    if (payload.houseRisk) {
+      this.settings.houseRisk = {
+        ...(this.settings.houseRisk || DEFAULT_HOUSE_RISK_SETTINGS),
+        ...payload.houseRisk,
+      };
+    }
 
     for (const interval of INTERVALS) {
       this.calculateOdds(interval);

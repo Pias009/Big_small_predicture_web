@@ -20,6 +20,14 @@ import { authUser, balanceOf, credit, debit } from './_wallet.js';
 import { accrueAgent, bumpStat, getProfile, track, U } from './_users.js';
 import { drawDigit, drawSecret } from './draw.js';
 import { maskName, payoutFor, summarize, type LiveBet, type LiveBoard, type StoredBet, type TableSettings } from '../src/live/board.js';
+import {
+  DEFAULT_HOUSE_RISK_SETTINGS,
+  initialRolling12hStats,
+  resolveRiskOptimizedDigit,
+  update12hRollingBankroll,
+  type HouseRiskSettings,
+  type Rolling12hStats,
+} from '../src/engine/houseRiskEngine.js';
 
 const INTERVALS = [30, 60, 180, 300] as const;
 type Interval = (typeof INTERVALS)[number];
@@ -46,6 +54,8 @@ const K = {
   count: 'live:count',
   profit: 'live:profit', // cents
   settings: 'live:settings',
+  riskSettings: 'live:risk:settings',
+  risk12h: 'live:risk:12h',
 };
 
 const DEFAULT_SETTINGS: TableSettings = { paused: {}, maxStake: null, payoutCap: null };
@@ -157,33 +167,39 @@ export const resolveRoundDigit = async (
 
   const natural = drawDigit(drawSecret(), interval, startMs);
   let resolvedDigit = natural;
+  let settledBy: 'algorithm' | 'admin_override' = 'algorithm';
 
-  // Best Random algorithm: Ensure admin does not go into the minus.
-  // If the natural draw would cause a house loss, pick the outcome where user payouts are lowest (less side wins).
+  // Read risk settings & 12h rolling stats from KV
+  let riskSettings: HouseRiskSettings = DEFAULT_HOUSE_RISK_SETTINGS;
+  try {
+    const raw = await kv.get(K.riskSettings);
+    if (raw) riskSettings = { ...DEFAULT_HOUSE_RISK_SETTINGS, ...JSON.parse(raw) };
+  } catch {}
+
+  let stats12h: Rolling12hStats = initialRolling12hStats();
+  try {
+    const raw = await kv.get(K.risk12h);
+    if (raw) stats12h = { ...initialRolling12hStats(), ...JSON.parse(raw) };
+  } catch {}
+
   if (bets.length > 0) {
+    const riskResult = resolveRiskOptimizedDigit(
+      bets.map((b) => ({ userId: b.userId, choice: b.choice, amount: b.amount })),
+      natural,
+      riskSettings,
+      stats12h
+    );
+    resolvedDigit = riskResult.digit;
+    settledBy = riskResult.settledBy;
+
+    // Update 12-hour rolling cushion & profit state
     const pool = bets.reduce((s, b) => s + b.amount, 0);
-    const naturalPayout = payoutFor(bets, natural);
-    if (pool - naturalPayout < 0) {
-      let minPayout = Infinity;
-      const candidates: number[] = [];
-      for (let d = 0; d < 10; d++) {
-        const p = payoutFor(bets, d);
-        if (p < minPayout) {
-          minPayout = p;
-          candidates.length = 0;
-          candidates.push(d);
-        } else if (p === minPayout) {
-          candidates.push(d);
-        }
-      }
-      if (candidates.length > 0) {
-        resolvedDigit = candidates[Math.floor(Math.random() * candidates.length)];
-      }
-    }
+    const updated12h = update12hRollingBankroll(stats12h, pool, riskResult.houseProfit, Date.now(), riskSettings);
+    await kv.set(K.risk12h, JSON.stringify(updated12h)).catch(() => {});
   }
 
   await kv.set(K.roundDigit(roundId), String(resolvedDigit), SETTLED_TTL_SECONDS);
-  return { digit: resolvedDigit, settledBy: 'algorithm' };
+  return { digit: resolvedDigit, settledBy };
 };
 
 /** Pay a finished period's winners into their wallets and book the house result, exactly once. */
@@ -389,13 +405,25 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
   const audit = audits
     .flat()
     .map((r) => JSON.parse(r) as AuditRow)
-    .sort((a, b) => b.startMs + b.interval * 1000 - (a.startMs + a.interval * 1000))
-    .slice(0, 40);
+  let riskSettings: HouseRiskSettings = DEFAULT_HOUSE_RISK_SETTINGS;
+  try {
+    const raw = await kv.get(K.riskSettings);
+    if (raw) riskSettings = { ...DEFAULT_HOUSE_RISK_SETTINGS, ...JSON.parse(raw) };
+  } catch {}
+
+  let stats12h: Rolling12hStats = initialRolling12hStats();
+  try {
+    const raw = await kv.get(K.risk12h);
+    if (raw) stats12h = { ...initialRolling12hStats(), ...JSON.parse(raw) };
+  } catch {}
+
   return ok({
     storage: kind,
     storageProblem: storageProblem(),
     protected: adminProtected(),
     settings,
+    houseRisk: riskSettings,
+    rolling12h: stats12h,
     board,
     override: activeOverride,
     suggestion: {
@@ -461,6 +489,15 @@ const updateSettings = async (kv: KV, input: Record<string, unknown>): Promise<R
     const v = limit(input.payoutCap, 1_000_000_000);
     if (v === undefined) return fail(400, 'Payout cap must be between 1 and 1,000,000,000');
     settings.payoutCap = v;
+  }
+  if ('houseRisk' in input && typeof input.houseRisk === 'object' && input.houseRisk !== null) {
+    let currentRisk = DEFAULT_HOUSE_RISK_SETTINGS;
+    try {
+      const raw = await kv.get(K.riskSettings);
+      if (raw) currentRisk = { ...DEFAULT_HOUSE_RISK_SETTINGS, ...JSON.parse(raw) };
+    } catch {}
+    const updatedRisk = { ...currentRisk, ...(input.houseRisk as Partial<HouseRiskSettings>) };
+    await kv.set(K.riskSettings, JSON.stringify(updatedRisk));
   }
   await kv.set(K.settings, JSON.stringify(settings));
   // Boards cache the table state; drop them so players see the change on their next poll

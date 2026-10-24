@@ -1,4 +1,4 @@
-import type { BetPick, Choice, IntervalSeconds } from '../types/game';
+import type { BetPick, Choice, IntervalSeconds, HouseRiskSettings, Rolling12hStats } from '../types/game';
 import type { LiveBoard, TableSettings } from './board';
 
 export interface LiveAuditRow {
@@ -22,6 +22,8 @@ export interface LiveAdminData {
   storageProblem: string | null;
   protected: boolean;
   settings: TableSettings;
+  houseRisk?: HouseRiskSettings;
+  rolling12h?: Rolling12hStats;
   board: LiveBoard;
   override?: { choice: Choice | null; digit: number | null } | null;
   suggestion?: {
@@ -57,7 +59,7 @@ export const liveApi = {
   bet: (bet: { id: string; userId: string; secret: string; username: string; interval: IntervalSeconds; roundId: string; choice: BetPick; amount: number }) =>
     call<{ accepted?: boolean; duplicate?: boolean; balance: number }>('bet', { body: bet }),
   admin: (interval: IntervalSeconds, adminKey: string) => call<LiveAdminData>('admin', { query: { interval: String(interval) }, adminKey }),
-  settings: (patch: { interval?: IntervalSeconds; paused?: boolean; maxStake?: number | null; payoutCap?: number | null }, adminKey: string) =>
+  settings: (patch: { interval?: IntervalSeconds; paused?: boolean; maxStake?: number | null; payoutCap?: number | null; houseRisk?: Partial<HouseRiskSettings> }, adminKey: string) =>
     call<TableSettings>('settings', { body: patch, adminKey }),
   override: (patch: { interval: IntervalSeconds; choice?: Choice | null; digit?: number | null; clear?: boolean }, adminKey: string) =>
     call<{ success?: boolean; cleared?: boolean; override?: any }>('override', { body: patch, adminKey }),
