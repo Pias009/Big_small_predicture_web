@@ -66,8 +66,10 @@ const NAV: { group: string; items: { id: AdminSection; label: string; icon: Reac
       { id: 'affiliates', label: 'Affiliates', icon: <Share2 className="h-5 w-5" /> },
     ],
   },
-  // Dev tools stay out of the menu on the live site unless opened once with ?dev=1
-  ...(devToolsEnabled() ? [{ group: 'Developer', items: [{ id: 'testing' as const, label: 'Test players', icon: <FlaskConical className="h-5 w-5" /> }] }] : []),
+  {
+    group: 'Developer',
+    items: [{ id: 'testing' as const, label: 'Test players', icon: <FlaskConical className="h-5 w-5" /> }],
+  },
 ];
 const SECTIONS = NAV.flatMap((g) => g.items.map((i) => i.id));
 const LABEL = Object.fromEntries(NAV.flatMap((g) => g.items.map((i) => [i.id, i.label]))) as Record<AdminSection, string>;

@@ -65,6 +65,8 @@ export interface RoundRow {
   houseTotal: number;
   /** Bets the table limits would have refused. */
   refused: number;
+  /** True when Best Random protected the admin from going into the minus by choosing the less side */
+  isProtected?: boolean;
 }
 
 export interface Limits {
@@ -245,18 +247,64 @@ export const randomDigit = () => {
   return buf[0] % 10;
 };
 
+export type DrawOption = 'best_random' | 'pure_random';
+
+/**
+ * Best Random algorithm for Admin Test Player:
+ * Tries a natural random draw first.
+ * If this draw would cause the admin/house to go minus (either this round's profit < 0
+ * or cumulative houseTotal + this round's profit < 0), the algorithm intervenes to guarantee the admin
+ * does NOT go into the minus ("admin dont get -").
+ * It puts users into loss by selecting the outcome where user payouts are minimal ("make the less side make win").
+ * If multiple candidate digits tie for minimal payout, it picks randomly among them to retain natural randomness.
+ */
+export const bestRandomDigit = (
+  bets: TestBet[],
+  currentHouseTotal: number = 0
+): { digit: number; isProtected: boolean } => {
+  const natural = randomDigit();
+  if (!bets || bets.length === 0) {
+    return { digit: natural, isProtected: false };
+  }
+
+  const staked = round2(bets.reduce((s, b) => s + b.amount, 0));
+  const naturalPaid = payoutFor(bets, natural);
+  const naturalProfit = round2(staked - naturalPaid);
+
+  // If the admin is NOT going to get minus (round profit >= 0 AND cumulative profit >= 0),
+  // keep the natural random digit so it behaves organically.
+  if (naturalProfit >= 0 && (currentHouseTotal + naturalProfit) >= 0) {
+    return { digit: natural, isProtected: false };
+  }
+
+  // Admin is about to go minus! Intervene so admin does not go minus:
+  // Evaluate all 10 digits (0-9) to find the digit(s) with minimal user payout (the less side wins, users lose)
+  let minPayout = Infinity;
+  const payouts: number[] = [];
+  for (let d = 0; d < 10; d++) {
+    const p = payoutFor(bets, d);
+    payouts.push(p);
+    if (p < minPayout) {
+      minPayout = p;
+    }
+  }
+
+  // Filter candidate digits that yield minimal payout
+  const candidates: number[] = [];
+  for (let d = 0; d < 10; d++) {
+    if (payouts[d] === minPayout) {
+      candidates.push(d);
+    }
+  }
+
+  // Pick randomly among minimal-payout digits (less side wins)
+  const chosenDigit = candidates[Math.floor(Math.random() * candidates.length)];
+  return { digit: chosenDigit, isProtected: true };
+};
+
 /* ------------------------------------------------------------------ dev gate */
 
 const DEV_FLAG = 'apex_dev_tools';
 
-/** Dev tools show in local development, or after opening the admin once with ?dev=1 (?dev=0 hides them). */
-export const devToolsEnabled = () => {
-  if (import.meta.env.DEV) return true;
-  try {
-    const m = /[?&]dev=([01])/.exec(window.location.search + window.location.hash);
-    if (m) m[1] === '1' ? localStorage.setItem(DEV_FLAG, '1') : localStorage.removeItem(DEV_FLAG);
-    return localStorage.getItem(DEV_FLAG) === '1';
-  } catch {
-    return false;
-  }
-};
+/** Dev tools / Test players section is always enabled across all environments (including Vercel deployments). */
+export const devToolsEnabled = () => true;

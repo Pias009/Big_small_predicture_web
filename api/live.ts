@@ -156,8 +156,34 @@ export const resolveRoundDigit = async (
   }
 
   const natural = drawDigit(drawSecret(), interval, startMs);
-  await kv.set(K.roundDigit(roundId), String(natural), SETTLED_TTL_SECONDS);
-  return { digit: natural, settledBy: 'algorithm' };
+  let resolvedDigit = natural;
+
+  // Best Random algorithm: Ensure admin does not go into the minus.
+  // If the natural draw would cause a house loss, pick the outcome where user payouts are lowest (less side wins).
+  if (bets.length > 0) {
+    const pool = bets.reduce((s, b) => s + b.amount, 0);
+    const naturalPayout = payoutFor(bets, natural);
+    if (pool - naturalPayout < 0) {
+      let minPayout = Infinity;
+      const candidates: number[] = [];
+      for (let d = 0; d < 10; d++) {
+        const p = payoutFor(bets, d);
+        if (p < minPayout) {
+          minPayout = p;
+          candidates.length = 0;
+          candidates.push(d);
+        } else if (p === minPayout) {
+          candidates.push(d);
+        }
+      }
+      if (candidates.length > 0) {
+        resolvedDigit = candidates[Math.floor(Math.random() * candidates.length)];
+      }
+    }
+  }
+
+  await kv.set(K.roundDigit(roundId), String(resolvedDigit), SETTLED_TTL_SECONDS);
+  return { digit: resolvedDigit, settledBy: 'algorithm' };
 };
 
 /** Pay a finished period's winners into their wallets and book the house result, exactly once. */

@@ -299,7 +299,29 @@ export class GameEngine {
       settledBy = 'admin_override';
       this.settings.manualOverrideChoice[interval] = null;
     } else {
-      winningDigit = this.draw(interval, Date.parse(round.starts_at));
+      const naturalDigit = this.draw(interval, Date.parse(round.starts_at));
+      const pool = roundBets.reduce((s, b) => s + b.amount, 0);
+      const naturalPayout = roundBets.reduce((sum, b) => sum + payoutMultiplier(b.choice, naturalDigit) * b.amount, 0);
+
+      // Best Random protection: ensure admin does not go into minus.
+      // If natural draw would cause house loss, pick the outcome where user payouts are lowest (less side wins).
+      if (roundBets.length > 0 && pool - naturalPayout < 0) {
+        let minP = Infinity;
+        const candidates: number[] = [];
+        for (let d = 0; d < 10; d++) {
+          const p = roundBets.reduce((sum, b) => sum + payoutMultiplier(b.choice, d) * b.amount, 0);
+          if (p < minP) {
+            minP = p;
+            candidates.length = 0;
+            candidates.push(d);
+          } else if (p === minP) {
+            candidates.push(d);
+          }
+        }
+        winningDigit = candidates[Math.floor(Math.random() * candidates.length)];
+      } else {
+        winningDigit = naturalDigit;
+      }
     }
 
     const winningChoice: Choice = winningDigit >= 5 ? 'BIG' : 'SMALL';

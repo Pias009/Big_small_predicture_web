@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FlaskConical, Play, Plus, RotateCcw, Skull, Square, Trash2, TrendingDown, TrendingUp, Trophy, Wallet, Zap } from 'lucide-react';
+import { FlaskConical, Play, Plus, RotateCcw, ShieldCheck, Skull, Square, Trash2, TrendingDown, TrendingUp, Trophy, Wallet, Zap } from 'lucide-react';
 import type { IntervalSeconds } from '../../types/game';
 import { colorsOf, periodOf } from '../../engine/wingo';
 import { fetchDraws } from '../../engine/drawSource';
@@ -8,6 +8,7 @@ import { referralApi } from '../../referral/client';
 import { Badge, Button, Card, Empty, Field, PageHeader, Stat, Tabs, WarnNote, inputCls, tk, useAdminContext, type Tone } from '../ui';
 import {
   MAX_PLAYERS,
+  bestRandomDigit,
   createPlayers,
   newSet,
   outcomeOf,
@@ -15,6 +16,7 @@ import {
   randomDigit,
   settleBets,
   summarize,
+  type DrawOption,
   type Limits,
   type Outcome,
   type PickMode,
@@ -30,6 +32,7 @@ type Mode = 'live' | 'instant';
 /** Everything one run needs; kept in a ref so the timer loop doesn't re-render per player. */
 interface Run {
   mode: Mode;
+  drawOption: DrawOption;
   interval: IntervalSeconds;
   sets: PlayerSet[];
   players: TestPlayer[];
@@ -216,6 +219,7 @@ export const TestPlayersPage: React.FC = () => {
   const { adminKey } = useAdminContext();
   const [sets, setSets] = useState<PlayerSet[]>(loadSets);
   const [mode, setMode] = useState<Mode>('live');
+  const [drawOption, setDrawOption] = useState<DrawOption>('best_random');
   const [interval, setIntervalSec] = useState<IntervalSeconds>(30);
   const [useLimits, setUseLimits] = useState(true);
   const [filter, setFilter] = useState<Outcome | 'all'>('all');
@@ -237,12 +241,12 @@ export const TestPlayersPage: React.FC = () => {
   const r = run.current;
   const running = r?.status === 'running';
 
-  const settle = useCallback((startMs: number, bets: TestBet[], refused: number, digit: number) => {
+  const settle = useCallback((startMs: number, bets: TestBet[], refused: number, digit: number, isProtected = false) => {
     const cur = run.current!;
     const res = settleBets(cur.players, cur.sets, bets, digit);
     cur.houseTotal = Math.round((cur.houseTotal + res.house) * 100) / 100;
     cur.series.push(cur.houseTotal);
-    cur.rounds.unshift({ startMs, digit, bets: bets.length, players: res.players, staked: res.staked, paid: res.paid, house: res.house, houseTotal: cur.houseTotal, refused });
+    cur.rounds.unshift({ startMs, digit, bets: bets.length, players: res.players, staked: res.staked, paid: res.paid, house: res.house, houseTotal: cur.houseTotal, refused, isProtected });
     if (cur.rounds.length > ROUND_ROWS) cur.rounds.length = ROUND_ROWS;
     if (!cur.players.some((p) => p.status === 'playing')) cur.status = 'finished';
   }, []);
@@ -313,6 +317,7 @@ export const TestPlayersPage: React.FC = () => {
     ]);
     run.current = {
       mode,
+      drawOption,
       interval,
       sets: snapshot,
       players: createPlayers(snapshot),
@@ -346,7 +351,16 @@ export const TestPlayersPage: React.FC = () => {
           break;
         }
         const { bets, refused } = placeBets(cur.players, cur.sets, cur.limits);
-        settle(startMs + played * cur.interval * 1000, bets, refused, randomDigit());
+        let digit: number;
+        let isProtected = false;
+        if (cur.drawOption === 'best_random') {
+          const res = bestRandomDigit(bets, cur.houseTotal);
+          digit = res.digit;
+          isProtected = res.isProtected;
+        } else {
+          digit = randomDigit();
+        }
+        settle(startMs + played * cur.interval * 1000, bets, refused, digit, isProtected);
         played++;
       }
       bump();
@@ -481,6 +495,17 @@ export const TestPlayersPage: React.FC = () => {
                 ]}
               />
             </div>
+            <div className="space-y-1">
+              <span className="text-xs font-medium text-slate-400">Draw Algorithm</span>
+              <Tabs<DrawOption>
+                value={drawOption}
+                onChange={(opt) => !running && setDrawOption(opt)}
+                items={[
+                  { id: 'best_random', label: '🔥 Best Random (Anti-Minus)' },
+                  { id: 'pure_random', label: '🎲 Pure Random (0-9)' },
+                ]}
+              />
+            </div>
             <Field label="Table">
               <select className={inputCls} value={interval} disabled={running} onChange={(e) => setIntervalSec(Number(e.target.value) as IntervalSeconds)}>
                 {[30, 60, 180, 300].map((i) => (
@@ -511,8 +536,17 @@ export const TestPlayersPage: React.FC = () => {
               )}
             </div>
           </div>
-          {mode === 'instant' && (
-            <p className="mt-3 text-xs text-slate-500">Instant mode plays every round back to back on random digits with the same odds as the real draw (up to {INSTANT_MAX_ROUNDS.toLocaleString()} periods).</p>
+          {drawOption === 'best_random' ? (
+            <div className="mt-3 flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-2.5 text-xs text-emerald-200">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
+              <div>
+                <strong className="font-semibold text-white">Best Random Option (House Protection Active):</strong> Admin never gets into minus (&ldquo;admin dont get -&rdquo;). If about to go minus, users take the loss and the less-bet side wins (&ldquo;make the less side make win&rdquo;) to guarantee house profitability.
+              </div>
+            </div>
+          ) : (
+            <p className="mt-3 text-xs text-slate-500">
+              Pure Random mode plays every round on raw uniform 0-9 digits without house balance protection.
+            </p>
           )}
         </Card>
 
@@ -521,6 +555,9 @@ export const TestPlayersPage: React.FC = () => {
             {r.error && <WarnNote>{r.error}</WarnNote>}
             <div className="flex flex-wrap items-center gap-2 text-sm text-slate-400">
               <Badge tone={r.status === 'running' ? 'green' : r.status === 'finished' ? 'blue' : 'slate'}>{r.status}</Badge>
+              <Badge tone={r.drawOption === 'best_random' ? 'green' : 'slate'}>
+                {r.drawOption === 'best_random' ? '🔥 Best Random (Anti-Minus)' : '🎲 Pure Random'}
+              </Badge>
               <span>
                 {r.mode === 'live' ? 'Live' : 'Instant'} · {r.interval}s table · {r.series.length.toLocaleString()} periods settled · {all.playing} still playing
               </span>
@@ -656,6 +693,11 @@ export const TestPlayersPage: React.FC = () => {
                               <span className="flex items-center gap-1.5">
                                 <DigitBall digit={row.digit} />
                                 <span className="text-xs text-slate-400">{row.digit >= 5 ? 'Big' : 'Small'}</span>
+                                {row.isProtected && (
+                                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 border border-amber-500/30" title="Anti-minus protection intervened: Less-bet side made to win">
+                                    🛡️ Less side win
+                                  </span>
+                                )}
                               </span>
                             </td>
                             <td className="px-2 py-1.5 text-right">
