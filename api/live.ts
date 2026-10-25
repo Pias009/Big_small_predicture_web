@@ -155,6 +155,42 @@ export const resolveRoundDigit = async (
           }
         }
         forcedDigit = best;
+      } else if (o.color === 'GREEN' || o.choice === 'GREEN') {
+        const greenDigits = [1, 3, 5, 7, 9];
+        let minPayout = Infinity;
+        let best = 7;
+        for (const d of greenDigits) {
+          const p = payoutFor(bets, d);
+          if (p < minPayout) {
+            minPayout = p;
+            best = d;
+          }
+        }
+        forcedDigit = best;
+      } else if (o.color === 'RED' || o.choice === 'RED') {
+        const redDigits = [0, 2, 4, 6, 8];
+        let minPayout = Infinity;
+        let best = 2;
+        for (const d of redDigits) {
+          const p = payoutFor(bets, d);
+          if (p < minPayout) {
+            minPayout = p;
+            best = d;
+          }
+        }
+        forcedDigit = best;
+      } else if (o.color === 'VIOLET' || o.choice === 'VIOLET') {
+        const violetDigits = [0, 5];
+        let minPayout = Infinity;
+        let best = 5;
+        for (const d of violetDigits) {
+          const p = payoutFor(bets, d);
+          if (p < minPayout) {
+            minPayout = p;
+            best = d;
+          }
+        }
+        forcedDigit = best;
       }
 
       if (forcedDigit !== null) {
@@ -488,13 +524,24 @@ const updateOverride = async (kv: KV, input: Record<string, unknown>): Promise<R
     await kv.del(K.override(interval));
     return ok({ cleared: true, interval });
   }
-  const choice = input.choice === 'BIG' || input.choice === 'SMALL' ? input.choice : null;
+  const choice =
+    input.choice === 'BIG' ||
+    input.choice === 'SMALL' ||
+    input.choice === 'GREEN' ||
+    input.choice === 'RED' ||
+    input.choice === 'VIOLET'
+      ? input.choice
+      : null;
+  const color =
+    input.color === 'GREEN' || input.color === 'RED' || input.color === 'VIOLET'
+      ? input.color
+      : (choice === 'GREEN' || choice === 'RED' || choice === 'VIOLET' ? choice : null);
   const digit = typeof input.digit === 'number' && input.digit >= 0 && input.digit <= 9 ? input.digit : null;
-  if (!choice && digit === null) {
+  if (!choice && !color && digit === null) {
     await kv.del(K.override(interval));
     return ok({ cleared: true, interval });
   }
-  const payload = { choice, digit, setAt: Date.now() };
+  const payload = { choice, color, digit, setAt: Date.now() };
   await kv.set(K.override(interval), JSON.stringify(payload), 3600);
   return ok({ success: true, interval, override: payload });
 };

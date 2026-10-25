@@ -38,13 +38,14 @@ interface AdminDashboardProps {
   liveFeed?: AdminLiveFeedPayload;
   liveBoard?: LiveBoard | null;
   roundsAudit: Round[];
-  activeOverride?: { choice: Choice | null; digit: number | null } | null;
+  activeOverride?: { choice: Choice | 'GREEN' | 'RED' | 'VIOLET' | null; digit: number | null; color?: 'GREEN' | 'RED' | 'VIOLET' | null } | null;
   onUpdateSettings: (newSettings: Partial<GameSettings>) => void;
   onTogglePause?: () => void;
   onForceOutcome?: (payload: {
     intervalSeconds: IntervalSeconds;
-    choice?: Choice | null;
+    choice?: Choice | 'GREEN' | 'RED' | 'VIOLET' | null;
     digit?: number | null;
+    color?: 'GREEN' | 'RED' | 'VIOLET' | null;
     clear?: boolean;
   }) => void;
   sharedTable?: SharedTableProps;
@@ -55,6 +56,19 @@ const INTERVALS_LIST: { id: IntervalSeconds; label: string }[] = [
   { id: 60, label: '1m' },
   { id: 180, label: '3m' },
   { id: 300, label: '5m' },
+];
+
+export const WINGO_NUMBERS = [
+  { digit: 0, isBig: false, colorClass: 'from-rose-500 to-purple-600', ringColor: 'ring-purple-400', colorName: 'Red/Violet', dotBg: 'bg-purple-500' },
+  { digit: 1, isBig: false, colorClass: 'from-emerald-500 to-emerald-600', ringColor: 'ring-emerald-400', colorName: 'Green', dotBg: 'bg-emerald-500' },
+  { digit: 2, isBig: false, colorClass: 'from-rose-500 to-rose-600', ringColor: 'ring-rose-400', colorName: 'Red', dotBg: 'bg-rose-500' },
+  { digit: 3, isBig: false, colorClass: 'from-emerald-500 to-emerald-600', ringColor: 'ring-emerald-400', colorName: 'Green', dotBg: 'bg-emerald-500' },
+  { digit: 4, isBig: false, colorClass: 'from-rose-500 to-rose-600', ringColor: 'ring-rose-400', colorName: 'Red', dotBg: 'bg-rose-500' },
+  { digit: 5, isBig: true, colorClass: 'from-emerald-500 to-purple-600', ringColor: 'ring-emerald-400', colorName: 'Green/Violet', dotBg: 'bg-purple-500' },
+  { digit: 6, isBig: true, colorClass: 'from-rose-500 to-rose-600', ringColor: 'ring-rose-400', colorName: 'Red', dotBg: 'bg-rose-500' },
+  { digit: 7, isBig: true, colorClass: 'from-emerald-500 to-emerald-600', ringColor: 'ring-emerald-400', colorName: 'Green', dotBg: 'bg-emerald-500' },
+  { digit: 8, isBig: true, colorClass: 'from-rose-500 to-rose-600', ringColor: 'ring-rose-400', colorName: 'Red', dotBg: 'bg-rose-500' },
+  { digit: 9, isBig: true, colorClass: 'from-emerald-500 to-emerald-600', ringColor: 'ring-emerald-400', colorName: 'Green', dotBg: 'bg-emerald-500' },
 ];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -104,13 +118,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ? { choice: settings.manualOverrideChoice[activeInterval], digit: null }
       : null);
 
-  const isBigArmed =
-    currentArmedOverride?.choice === 'BIG' &&
-    (currentArmedOverride?.digit === null || currentArmedOverride?.digit === undefined);
-  const isSmallArmed =
-    currentArmedOverride?.choice === 'SMALL' &&
-    (currentArmedOverride?.digit === null || currentArmedOverride?.digit === undefined);
   const armedDigit = currentArmedOverride?.digit;
+  const armedChoice = currentArmedOverride?.choice;
+  const armedColor = (currentArmedOverride as any)?.color;
+
+  const isBigArmed = armedChoice === 'BIG' && (armedDigit === null || armedDigit === undefined);
+  const isSmallArmed = armedChoice === 'SMALL' && (armedDigit === null || armedDigit === undefined);
+  const isGreenArmed = (armedChoice === 'GREEN' || armedColor === 'GREEN') && (armedDigit === null || armedDigit === undefined);
+  const isVioletArmed = (armedChoice === 'VIOLET' || armedColor === 'VIOLET') && (armedDigit === null || armedDigit === undefined);
+  const isRedArmed = (armedChoice === 'RED' || armedColor === 'RED') && (armedDigit === null || armedDigit === undefined);
+
+  // Active states (armed directly OR via exact winning number belonging to that side/color)
+  const isBigActive = isBigArmed || (armedDigit !== null && armedDigit !== undefined && armedDigit >= 5);
+  const isSmallActive = isSmallArmed || (armedDigit !== null && armedDigit !== undefined && armedDigit < 5);
+
+  const isGreenActive = isGreenArmed || (armedDigit !== null && armedDigit !== undefined && [1, 3, 5, 7, 9].includes(armedDigit));
+  const isVioletActive = isVioletArmed || (armedDigit !== null && armedDigit !== undefined && [0, 5].includes(armedDigit));
+  const isRedActive = isRedArmed || (armedDigit !== null && armedDigit !== undefined && [0, 2, 4, 6, 8].includes(armedDigit));
+
+  const isAnyArmed = currentArmedOverride != null && ((armedDigit !== null && armedDigit !== undefined) || armedChoice != null || armedColor != null);
 
   // ---------------------------------------------------------------------------
   // 3. HOUSE MARGIN / WIN RATE (AUTO DAILY CALCULATION)
@@ -298,7 +324,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* 3. MAIN 2-COLUMN GRID: POOL RADAR vs HOUSE YIELD TARGET                   */}
       {/* ========================================================================= */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* LEFT: LIVE POOL & SPREAD RADAR */}
+        {/* LEFT: LIVE POOL & INTERACTIVE WINNER DISPATCH */}
         <div className="rounded-2xl border border-white/[0.08] bg-slate-950/80 p-4 sm:p-5 backdrop-blur-md shadow-lg flex flex-col justify-between space-y-4">
           <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
             <div className="flex items-center gap-2">
@@ -307,47 +333,120 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 Live Pool &amp; Exposure
               </span>
             </div>
-            <div className="font-mono text-xs">
-              <span className="text-slate-400">Total Wagers: </span>
-              <span className="text-sm font-black text-white">৳{currentPool.toLocaleString()}</span>
+            <div className="flex items-center gap-2 font-mono text-xs">
+              {isAnyArmed && (
+                <button
+                  type="button"
+                  onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, clear: true })}
+                  className="flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 text-[10px] font-bold text-rose-300 hover:bg-rose-500/20 transition-all cursor-pointer shadow-sm"
+                  title="Clear manual override and restore Auto Draw Mode"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  <span>RESET AUTO</span>
+                </button>
+              )}
+              <div>
+                <span className="text-slate-400">Total: </span>
+                <span className="text-sm font-black text-white">৳{currentPool.toLocaleString()}</span>
+              </div>
             </div>
           </div>
 
-          {/* Big vs Small Comparison Row */}
+          {/* Big vs Small Interactive Force-Win Cards */}
           <div className="grid grid-cols-2 gap-3">
-            {/* BIG CARD */}
-            <div className="rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-950/30 to-slate-950 p-3.5">
+            {/* BIG CARD (CLICK TO FORCE BIG WIN) */}
+            <button
+              type="button"
+              onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'BIG' })}
+              className={`group relative rounded-xl p-3.5 text-left transition-all duration-200 cursor-pointer border ${
+                isBigActive
+                  ? 'border-emerald-400 bg-gradient-to-br from-emerald-950/80 via-emerald-900/40 to-slate-950 ring-2 ring-emerald-500/50 shadow-[0_0_24px_rgba(16,185,129,0.25)]'
+                  : 'border-emerald-500/30 bg-gradient-to-br from-emerald-950/20 to-slate-950 hover:border-emerald-400/60 hover:bg-emerald-950/40'
+              }`}
+              title="Click to force BIG (5-9) to win this round"
+            >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-black font-mono text-emerald-400">🟢 BIG (5–9)</span>
-                <span className="font-mono text-[11px] font-bold text-emerald-400/80">{bigPct}%</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-black font-mono text-emerald-400">🟢 BIG (5–9)</span>
+                  {isBigArmed && (
+                    <span className="rounded bg-emerald-400 px-1.5 py-0.2 text-[9px] font-black text-slate-950 uppercase tracking-wider animate-pulse">
+                      ARMED
+                    </span>
+                  )}
+                  {!isBigArmed && armedDigit !== null && armedDigit !== undefined && armedDigit >= 5 && (
+                    <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.2 text-[9px] font-black text-emerald-300">
+                      #{armedDigit}
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono text-[11px] font-bold text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-full border border-emerald-500/30">
+                  {bigPct}%
+                </span>
               </div>
-              <div className="mt-2 text-2xl font-black font-mono text-white">
-                ৳{totalBig.toLocaleString()}
+
+              <div className="mt-2 flex items-baseline justify-between">
+                <div className="text-2xl font-black font-mono text-white">
+                  ৳{totalBig.toLocaleString()}
+                </div>
+                <span className="text-[10px] font-mono text-emerald-400/80 font-bold opacity-80 group-hover:opacity-100 transition-opacity">
+                  {isBigActive ? 'ARMED TO WIN' : 'Click to Force Win →'}
+                </span>
               </div>
+
               <div className="mt-2 text-[11px] font-mono border-t border-emerald-500/20 pt-1.5 flex justify-between">
                 <span className="text-slate-400">Yield:</span>
                 <span className={`font-black ${projProfitBig >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                   {projProfitBig >= 0 ? '+' : ''}৳{Math.round(projProfitBig).toLocaleString()}
                 </span>
               </div>
-            </div>
+            </button>
 
-            {/* SMALL CARD */}
-            <div className="rounded-xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950/30 to-slate-950 p-3.5">
+            {/* SMALL CARD (CLICK TO FORCE SMALL WIN) */}
+            <button
+              type="button"
+              onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'SMALL' })}
+              className={`group relative rounded-xl p-3.5 text-left transition-all duration-200 cursor-pointer border ${
+                isSmallActive
+                  ? 'border-indigo-400 bg-gradient-to-br from-indigo-950/80 via-indigo-900/40 to-slate-950 ring-2 ring-indigo-500/50 shadow-[0_0_24px_rgba(99,102,241,0.25)]'
+                  : 'border-indigo-500/30 bg-gradient-to-br from-indigo-950/20 to-slate-950 hover:border-indigo-400/60 hover:bg-indigo-950/40'
+              }`}
+              title="Click to force SMALL (0-4) to win this round"
+            >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-black font-mono text-indigo-400">🔵 SMALL (0–4)</span>
-                <span className="font-mono text-[11px] font-bold text-indigo-400/80">{smallPct}%</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-black font-mono text-indigo-400">🔵 SMALL (0–4)</span>
+                  {isSmallArmed && (
+                    <span className="rounded bg-indigo-400 px-1.5 py-0.2 text-[9px] font-black text-slate-950 uppercase tracking-wider animate-pulse">
+                      ARMED
+                    </span>
+                  )}
+                  {!isSmallArmed && armedDigit !== null && armedDigit !== undefined && armedDigit < 5 && (
+                    <span className="rounded bg-indigo-500/20 border border-indigo-400/40 px-1.5 py-0.2 text-[9px] font-black text-indigo-300">
+                      #{armedDigit}
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono text-[11px] font-bold text-indigo-300 bg-indigo-500/15 px-2 py-0.5 rounded-full border border-indigo-500/30">
+                  {smallPct}%
+                </span>
               </div>
-              <div className="mt-2 text-2xl font-black font-mono text-white">
-                ৳{totalSmall.toLocaleString()}
+
+              <div className="mt-2 flex items-baseline justify-between">
+                <div className="text-2xl font-black font-mono text-white">
+                  ৳{totalSmall.toLocaleString()}
+                </div>
+                <span className="text-[10px] font-mono text-indigo-400/80 font-bold opacity-80 group-hover:opacity-100 transition-opacity">
+                  {isSmallActive ? 'ARMED TO WIN' : 'Click to Force Win →'}
+                </span>
               </div>
+
               <div className="mt-2 text-[11px] font-mono border-t border-indigo-500/20 pt-1.5 flex justify-between">
                 <span className="text-slate-400">Yield:</span>
                 <span className={`font-black ${projProfitSmall >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                   {projProfitSmall >= 0 ? '+' : ''}৳{Math.round(projProfitSmall).toLocaleString()}
                 </span>
               </div>
-            </div>
+            </button>
           </div>
 
           {/* Visual 2-Tone Ratio Bar */}
@@ -358,19 +457,138 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
-          {/* Colors Breakdown Strip */}
+          {/* Colors Breakdown & 1-Click Winner Strip */}
           <div className="grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3 font-mono text-xs">
-            <div className="flex items-center justify-between rounded-lg bg-slate-900/80 border border-white/[0.04] px-2.5 py-1.5">
-              <span className="text-emerald-400 font-bold">🟢 Green</span>
+            {/* Green Button */}
+            <button
+              type="button"
+              onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'GREEN', color: 'GREEN' })}
+              className={`flex items-center justify-between rounded-lg px-2.5 py-2 cursor-pointer transition-all border ${
+                isGreenActive
+                  ? 'border-emerald-400 bg-emerald-950/70 text-emerald-200 ring-1 ring-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
+                  : 'border-white/[0.06] bg-slate-900/80 text-slate-300 hover:border-emerald-500/40 hover:bg-slate-800'
+              }`}
+              title="Click to force GREEN outcome"
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="text-emerald-400 font-black">🟢 Green</span>
+                {isGreenActive && (
+                  <span className="rounded bg-emerald-400 px-1 text-[8px] font-black text-slate-950">ARMED</span>
+                )}
+              </div>
               <span className="text-white font-bold">৳{(liveBoard?.totals?.green ?? 0).toLocaleString()}</span>
-            </div>
-            <div className="flex items-center justify-between rounded-lg bg-slate-900/80 border border-white/[0.04] px-2.5 py-1.5">
-              <span className="text-purple-400 font-bold">🟣 Violet</span>
+            </button>
+
+            {/* Violet Button */}
+            <button
+              type="button"
+              onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'VIOLET', color: 'VIOLET' })}
+              className={`flex items-center justify-between rounded-lg px-2.5 py-2 cursor-pointer transition-all border ${
+                isVioletActive
+                  ? 'border-purple-400 bg-purple-950/70 text-purple-200 ring-1 ring-purple-400 shadow-[0_0_12px_rgba(168,85,247,0.3)]'
+                  : 'border-white/[0.06] bg-slate-900/80 text-slate-300 hover:border-purple-500/40 hover:bg-slate-800'
+              }`}
+              title="Click to force VIOLET outcome (0 or 5)"
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="text-purple-400 font-black">🟣 Violet</span>
+                {isVioletActive && (
+                  <span className="rounded bg-purple-400 px-1 text-[8px] font-black text-slate-950">ARMED</span>
+                )}
+              </div>
               <span className="text-white font-bold">৳{(liveBoard?.totals?.violet ?? 0).toLocaleString()}</span>
-            </div>
-            <div className="flex items-center justify-between rounded-lg bg-slate-900/80 border border-white/[0.04] px-2.5 py-1.5">
-              <span className="text-rose-400 font-bold">🔴 Red</span>
+            </button>
+
+            {/* Red Button */}
+            <button
+              type="button"
+              onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'RED', color: 'RED' })}
+              className={`flex items-center justify-between rounded-lg px-2.5 py-2 cursor-pointer transition-all border ${
+                isRedActive
+                  ? 'border-rose-400 bg-rose-950/70 text-rose-200 ring-1 ring-rose-400 shadow-[0_0_12px_rgba(244,63,94,0.3)]'
+                  : 'border-white/[0.06] bg-slate-900/80 text-slate-300 hover:border-rose-500/40 hover:bg-slate-800'
+              }`}
+              title="Click to force RED outcome"
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="text-rose-400 font-black">🔴 Red</span>
+                {isRedActive && (
+                  <span className="rounded bg-rose-400 px-1 text-[8px] font-black text-slate-950">ARMED</span>
+                )}
+              </div>
               <span className="text-white font-bold">৳{(liveBoard?.totals?.red ?? 0).toLocaleString()}</span>
+            </button>
+          </div>
+
+          {/* Numbers 0–9 Casino Ball Strip */}
+          <div className="border-t border-white/[0.06] pt-3 space-y-2">
+            <div className="flex items-center justify-between font-mono text-[11px]">
+              <div className="flex items-center gap-1.5 text-slate-300 font-bold uppercase tracking-wider">
+                <span>🎯 WinGo Numbers (0–9)</span>
+                <span className="text-slate-500 text-[10px] lowercase font-normal">(click to force number)</span>
+              </div>
+              {armedDigit !== null && armedDigit !== undefined && (
+                <span className="rounded bg-amber-400/20 border border-amber-400/40 px-2 py-0.5 text-[10px] font-black text-amber-300">
+                  Armed: #{armedDigit} ({armedDigit >= 5 ? 'BIG' : 'SMALL'})
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+              {WINGO_NUMBERS.map((n) => {
+                const isSelected = armedDigit === n.digit;
+                const isAiPick = aiSuggestion.digit === n.digit;
+
+                return (
+                  <button
+                    key={n.digit}
+                    type="button"
+                    onClick={() =>
+                      onForceOutcome?.({
+                        intervalSeconds: activeInterval,
+                        digit: n.digit,
+                        choice: n.isBig ? 'BIG' : 'SMALL',
+                      })
+                    }
+                    className={`group relative flex flex-col items-center justify-center rounded-xl py-2 px-1 font-mono transition-all duration-200 cursor-pointer border ${
+                      isSelected
+                        ? 'border-amber-300 bg-amber-400 text-slate-950 ring-2 ring-amber-300 shadow-[0_0_16px_rgba(251,191,36,0.5)] scale-105 z-10 font-black'
+                        : `border-white/[0.08] bg-slate-900/90 text-white hover:border-white/30 hover:scale-105 active:scale-95`
+                    }`}
+                    title={`Force Number ${n.digit} (${n.colorName} · ${n.isBig ? 'BIG' : 'SMALL'})`}
+                  >
+                    {/* Authentic WinGo Color Badge Token */}
+                    <div
+                      className={`flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br ${n.colorClass} text-white font-black text-sm shadow-sm ${
+                        isSelected ? 'ring-2 ring-slate-950' : ''
+                      }`}
+                    >
+                      {n.digit}
+                    </div>
+
+                    {/* Subtext: Size Indicator (BIG / SML) */}
+                    <div className="mt-1 flex items-center gap-0.5 text-[9px] font-bold opacity-80">
+                      <span className={isSelected ? 'text-slate-950 font-black' : n.isBig ? 'text-emerald-400' : 'text-indigo-400'}>
+                        {n.isBig ? 'BIG' : 'SML'}
+                      </span>
+                    </div>
+
+                    {/* AI Recommended Badge */}
+                    {isAiPick && !isSelected && (
+                      <span className="absolute -top-1.5 rounded-full bg-purple-600 px-1 text-[7px] font-bold text-white shadow">
+                        AI
+                      </span>
+                    )}
+
+                    {/* Armed Badge */}
+                    {isSelected && (
+                      <span className="absolute -top-1.5 rounded-full bg-slate-950 px-1 text-[7px] font-black text-amber-300 shadow border border-amber-300/40">
+                        WIN
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -464,15 +682,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </div>
 
       {/* ========================================================================= */}
-      {/* 3. WINNER DISPATCH CONSOLE (AI RECOMMENDED & MANUAL OVERRIDES)             */}
+      {/* 3. AI TARGET DISPATCH DECK                                                 */}
       {/* ========================================================================= */}
-      <div className="rounded-2xl border border-white/[0.08] bg-slate-950/80 p-4 sm:p-5 backdrop-blur-md shadow-lg space-y-4">
+      <div className="rounded-2xl border border-white/[0.08] bg-slate-950/80 p-4 sm:p-5 backdrop-blur-md shadow-lg space-y-3">
         {/* Header with 1-Click Reset to Auto */}
         <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
           <div className="flex items-center gap-2">
-            <Zap className="h-4 w-4 text-amber-400" />
+            <Sparkles className="h-4 w-4 text-purple-400" />
             <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
-              Winner Dispatch Console
+              AI Risk-Optimized Recommendation
             </span>
           </div>
 
@@ -489,12 +707,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* AI TARGET DECK (COMPACT & 1-CLICK) */}
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-xl border border-purple-500/30 bg-purple-950/20 p-3 sm:p-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-purple-400/40 bg-purple-500/20 text-purple-300">
-              <Sparkles className="h-4 w-4" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-purple-400/40 bg-purple-500/20 text-purple-300">
+              <Zap className="h-4 w-4 text-amber-300" />
             </div>
             <div className="font-mono text-xs">
               <div className="flex items-center gap-2">
-                <span className="text-purple-300 font-bold uppercase">AI Recommended Target:</span>
+                <span className="text-purple-300 font-bold uppercase">Optimal Target:</span>
                 <span className={`px-2 py-0.5 rounded font-black text-slate-950 ${aiSuggestion.choice === 'BIG' ? 'bg-emerald-400' : 'bg-indigo-400'}`}>
                   {aiSuggestion.choice}
                 </span>
@@ -518,96 +736,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             className="w-full sm:w-auto cursor-pointer rounded-xl border border-purple-400/40 bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-2 font-mono text-xs font-black text-white shadow-md hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-1.5"
           >
             <Zap className="h-3.5 w-3.5 fill-current text-amber-300" />
-            <span>EXECUTE AI TARGET ({aiSuggestion.choice} #{aiSuggestion.digit})</span>
+            <span>APPLY AI TARGET ({aiSuggestion.choice} #{aiSuggestion.digit})</span>
           </button>
-        </div>
-
-        {/* MANUAL OVERRIDE (BIG/SMALL & NUMBER TOKENS) */}
-        <div className="space-y-3 pt-1">
-          {/* Big vs Small Overrides */}
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'BIG' })}
-              className={`cursor-pointer rounded-xl p-3 font-mono text-xs font-black transition-all border flex items-center justify-between ${
-                isBigArmed
-                  ? 'border-emerald-300 bg-emerald-500 text-slate-950 shadow-md scale-[1.01]'
-                  : 'border-emerald-500/30 bg-emerald-950/20 text-emerald-300 hover:bg-emerald-950/40 hover:border-emerald-400'
-              }`}
-            >
-              <span>FORCE BIG (5–9)</span>
-              {isBigArmed && <span className="rounded bg-slate-950 px-2 py-0.5 text-[10px] text-emerald-300">ARMED</span>}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'SMALL' })}
-              className={`cursor-pointer rounded-xl p-3 font-mono text-xs font-black transition-all border flex items-center justify-between ${
-                isSmallArmed
-                  ? 'border-indigo-300 bg-indigo-500 text-slate-950 shadow-md scale-[1.01]'
-                  : 'border-indigo-500/30 bg-indigo-950/20 text-indigo-300 hover:bg-indigo-950/40 hover:border-indigo-400'
-              }`}
-            >
-              <span>FORCE SMALL (0–4)</span>
-              {isSmallArmed && <span className="rounded bg-slate-950 px-2 py-0.5 text-[10px] text-indigo-300">ARMED</span>}
-            </button>
-          </div>
-
-          {/* 10 Number Casino Tokens */}
-          <div className="grid grid-cols-5 sm:grid-cols-10 gap-2 pt-1">
-            {Array.from({ length: 10 }, (_, d) => {
-              const isBig = d >= 5;
-              const isSelected = armedDigit === d;
-              const isAiPick = aiSuggestion.digit === d;
-              const isViolet = d === 0 || d === 5;
-              const isRed = d === 2 || d === 4 || d === 6 || d === 8 || d === 0;
-              const isGreen = d === 1 || d === 3 || d === 7 || d === 9 || d === 5;
-
-              return (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() =>
-                    onForceOutcome?.({
-                      intervalSeconds: activeInterval,
-                      digit: d,
-                      choice: isBig ? 'BIG' : 'SMALL',
-                    })
-                  }
-                  className={`group relative flex flex-col items-center justify-center rounded-xl py-2.5 font-mono text-base font-black transition-all cursor-pointer border ${
-                    isSelected
-                      ? 'border-amber-300 bg-amber-400 text-slate-950 shadow-lg scale-105 z-10'
-                      : isAiPick
-                      ? 'border-purple-400 bg-purple-950/60 text-purple-200 ring-1 ring-purple-400 hover:scale-105'
-                      : 'border-white/[0.08] bg-slate-900/90 text-white hover:border-white/20 hover:bg-slate-800'
-                  }`}
-                >
-                  <span>{d}</span>
-
-                  {/* Dot */}
-                  <div className="mt-1 flex items-center gap-1">
-                    {isViolet && <span className="h-1.5 w-1.5 rounded-full bg-purple-500" />}
-                    {isGreen && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />}
-                    {isRed && <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />}
-                    <span className="font-sans text-[8px] font-bold opacity-70">
-                      {isBig ? 'B' : 'S'}
-                    </span>
-                  </div>
-
-                  {isAiPick && !isSelected && (
-                    <span className="absolute -top-1.5 rounded-full bg-purple-600 px-1 text-[7px] font-bold text-white">
-                      AI
-                    </span>
-                  )}
-                  {isSelected && (
-                    <span className="absolute -top-1.5 rounded-full bg-slate-950 border border-amber-300 px-1 text-[7px] font-bold text-amber-300">
-                      SET
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
         </div>
       </div>
 

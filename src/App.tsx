@@ -761,8 +761,9 @@ export default function App() {
   if (route === 'admin') {
     const handleForceOutcome = async (payload: {
       intervalSeconds: IntervalSeconds;
-      choice?: Choice | null;
+      choice?: Choice | 'GREEN' | 'RED' | 'VIOLET' | null;
       digit?: number | null;
+      color?: 'GREEN' | 'RED' | 'VIOLET' | null;
       clear?: boolean;
     }) => {
       if (clockMode) {
@@ -772,6 +773,7 @@ export default function App() {
               interval: payload.intervalSeconds,
               choice: payload.choice,
               digit: payload.digit,
+              color: payload.color,
               clear: payload.clear,
             },
             storedAdminKey()

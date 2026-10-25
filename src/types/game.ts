@@ -98,7 +98,7 @@ export interface AdminLiveFeedPayload {
   projectedAdminProfitIfBig: number;
   projectedAdminProfitIfSmall: number;
   autoSelectedWinner: Choice;
-  override?: { choice: Choice | null; digit: number | null } | null;
+  override?: { choice: Choice | 'GREEN' | 'RED' | 'VIOLET' | null; digit: number | null; color?: 'GREEN' | 'RED' | 'VIOLET' | null } | null;
   algoSuggestion?: { choice: Choice; digit: number; maxProfit: number; minLiability: number } | null;
   riskReason?: string;
 }

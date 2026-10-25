@@ -182,7 +182,12 @@ export function resolveRiskOptimizedDigit(
   }
 
   if (manualOverride?.choice) {
-    const candidates = manualOverride.choice === 'BIG' ? [5, 6, 7, 8, 9] : [0, 1, 2, 3, 4];
+    let candidates = [0, 1, 2, 3, 4];
+    if (manualOverride.choice === 'BIG') candidates = [5, 6, 7, 8, 9];
+    else if (manualOverride.choice === 'SMALL') candidates = [0, 1, 2, 3, 4];
+    else if ((manualOverride.choice as any) === 'GREEN') candidates = [1, 3, 5, 7, 9];
+    else if ((manualOverride.choice as any) === 'RED') candidates = [0, 2, 4, 6, 8];
+    else if ((manualOverride.choice as any) === 'VIOLET') candidates = [0, 5];
     const pool = bets.reduce((s, b) => s + b.amount, 0);
     let best = candidates[0];
     let maxProfit = -Infinity;
