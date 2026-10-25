@@ -139,6 +139,9 @@ export interface GameSettings {
 export interface PlatformStats {
   totalVolume: number;
   netAdminProfit: number;
+  dailyHouseProfit?: number;
+  monthlyHouseProfit?: number;
+  liveBoardRunningProfit?: number;
   activePlayers: number;
   currentOpenLiability: number;
   rolling12h?: Rolling12hStats;

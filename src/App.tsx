@@ -443,6 +443,9 @@ export default function App() {
       stats: {
         totalVolume: liveAdmin.stats.totalVolume,
         netAdminProfit: liveAdmin.stats.netProfit,
+        dailyHouseProfit: (liveAdmin.stats as any)?.dailyProfit ?? liveAdmin.stats.netProfit,
+        monthlyHouseProfit: (liveAdmin.stats as any)?.monthlyProfit ?? liveAdmin.stats.netProfit,
+        liveBoardRunningProfit: (liveAdmin.stats as any)?.liveBoardRunningProfit ?? Math.max(0, liveAdmin.suggestion?.expectedProfit ?? 0),
         activePlayers: board.online,
         currentOpenLiability: Math.max(liability.liabilityBig, liability.liabilitySmall),
         rolling12h: liveAdmin.rolling12h,

@@ -189,23 +189,147 @@ const sinceToday = () => {
   return d.getTime();
 };
 
+const sinceMonth = () => {
+  const d = new Date();
+  d.setDate(1);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
+
 const overview = async (kv: KV) => {
   const rows = await list(kv);
   const today = sinceToday();
-  const [volume, profit, betCount, online, feed, depIds, wdIds, money] = await Promise.all([
+  const startOfMonth = sinceMonth();
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const monthKey = new Date().toISOString().slice(0, 7);
+
+  const [
+    volume,
+    profit,
+    betCount,
+    online,
+    feed,
+    depIds,
+    wdIds,
+    money,
+    profitTodayCents,
+    profitMonthCents,
+    volumeTodayCents,
+    volumeMonthCents,
+    betsTodayCount,
+    ...audits
+  ] = await Promise.all([
     kv.get('live:volume'),
     kv.get('live:profit'),
     kv.get('live:count'),
     kv.zcard('live:online'),
-    footprintFeed(kv, 15),
-    kv.lrange('dep:reqs', -200),
-    kv.lrange('wd:reqs', -200),
-    ledgerFeed(kv, 500),
+    footprintFeed(kv, 20),
+    kv.lrange('dep:reqs', 0, -1),
+    kv.lrange('wd:reqs', 0, -1),
+    ledgerFeed(kv, 1000),
+    kv.get(`live:profit:day:${todayKey}`),
+    kv.get(`live:profit:month:${monthKey}`),
+    kv.get(`live:volume:day:${todayKey}`),
+    kv.get(`live:volume:month:${monthKey}`),
+    kv.get(`live:count:day:${todayKey}`),
+    ...[30, 60, 180, 300].map((i) => kv.lrange(`live:audit:${i}`, 0, 50)),
   ]);
-  const [deps, wds] = await Promise.all([kv.mget(depIds.map((d) => `dep:r:${d}`)), kv.mget(wdIds.map((w) => `wd:r:${w}`))]);
-  const depRows = deps.filter(Boolean).map((r) => JSON.parse(r!) as { status: string; amount: number; credited: number; reviewedAt: string | null });
-  const wdRows = wds.filter(Boolean).map((r) => JSON.parse(r!) as { status: string; amount: number; reviewedAt: string | null });
+
+  const [deps, wds] = await Promise.all([
+    depIds.length ? kv.mget(depIds.map((d) => `dep:r:${d}`)) : Promise.resolve([]),
+    wdIds.length ? kv.mget(wdIds.map((w) => `wd:r:${w}`)) : Promise.resolve([]),
+  ]);
+
+  const depRows = deps.filter(Boolean).map((r) => {
+    try {
+      return JSON.parse(r!) as { status: string; amount: number; credited: number; reviewedAt: string | null; createdAt: string };
+    } catch {
+      return null;
+    }
+  }).filter(Boolean) as { status: string; amount: number; credited: number; reviewedAt: string | null; createdAt: string }[];
+
+  const wdRows = wds.filter(Boolean).map((r) => {
+    try {
+      return JSON.parse(r!) as { status: string; amount: number; reviewedAt: string | null; createdAt: string };
+    } catch {
+      return null;
+    }
+  }).filter(Boolean) as { status: string; amount: number; reviewedAt: string | null; createdAt: string }[];
+
   const isToday = (iso: string | null) => !!iso && Date.parse(iso) >= today;
+  const isMonth = (iso: string | null) => !!iso && Date.parse(iso) >= startOfMonth;
+
+  const approvedDeps = depRows.filter((r) => r.status === 'approved');
+  const paidWds = wdRows.filter((r) => r.status === 'paid');
+
+  const depositsPending = depRows.filter((r) => r.status === 'pending').length;
+  const depositsPendingAmount = depRows.filter((r) => r.status === 'pending').reduce((s, r) => s + r.amount, 0);
+  const depositsToday = approvedDeps.filter((r) => isToday(r.reviewedAt)).reduce((s, r) => s + (r.credited || r.amount), 0);
+  const depositsAcceptedCountToday = approvedDeps.filter((r) => isToday(r.reviewedAt)).length;
+  const depositsMonth = approvedDeps.filter((r) => isMonth(r.reviewedAt)).reduce((s, r) => s + (r.credited || r.amount), 0);
+  const depositsAllTime = approvedDeps.reduce((s, r) => s + (r.credited || r.amount), 0);
+  const depositsAcceptedCountTotal = approvedDeps.length;
+
+  const withdrawalsPending = wdRows.filter((r) => r.status === 'pending').length;
+  const withdrawalsPendingAmount = wdRows.filter((r) => r.status === 'pending').reduce((s, r) => s + r.amount, 0);
+  const withdrawalsToday = paidWds.filter((r) => isToday(r.reviewedAt)).reduce((s, r) => s + r.amount, 0);
+  const withdrawalsAcceptedCountToday = paidWds.filter((r) => isToday(r.reviewedAt)).length;
+  const withdrawalsMonth = paidWds.filter((r) => isMonth(r.reviewedAt)).reduce((s, r) => s + r.amount, 0);
+  const withdrawalsAllTime = paidWds.reduce((s, r) => s + r.amount, 0);
+  const withdrawalsAcceptedCountTotal = paidWds.length;
+
+  // Affiliate & Commissions
+  const isBonusType = (t: string) => t === 'referral' || t === 'commission' || t === 'referral_deposit_bonus' || t === 'referral_deposit_commission';
+  const isReferralType = (t: string) => t === 'referral' || t === 'referral_deposit_bonus';
+  const isCommissionType = (t: string) => t === 'commission' || t === 'referral_deposit_commission';
+
+  const bonusesToday = money.filter((e) => isBonusType(e.type) && e.at >= today).reduce((s, e) => s + e.amount, 0);
+  const bonusesMonth = money.filter((e) => isBonusType(e.type) && e.at >= startOfMonth).reduce((s, e) => s + e.amount, 0);
+  const bonusesTotal = money.filter((e) => isBonusType(e.type)).reduce((s, e) => s + e.amount, 0);
+
+  const referralsToday = money.filter((e) => isReferralType(e.type) && e.at >= today).reduce((s, e) => s + e.amount, 0);
+  const commissionsToday = money.filter((e) => isCommissionType(e.type) && e.at >= today).reduce((s, e) => s + e.amount, 0);
+
+  // Audit Records & House Profit
+  interface AuditRowLite { roundId: string; interval: number; startMs: number; pool: number; profit: number; bets: number; }
+  const allAuditRows = audits.flat().map((r) => {
+    try { return JSON.parse(r) as AuditRowLite; } catch { return null; }
+  }).filter((x): x is AuditRowLite => !!x);
+
+  const todayAudits = allAuditRows.filter((r) => r.startMs >= today);
+  const monthAudits = allAuditRows.filter((r) => r.startMs >= startOfMonth);
+
+  const auditTodayProfit = todayAudits.reduce((s, r) => s + (r.profit || 0), 0);
+  const auditMonthProfit = monthAudits.reduce((s, r) => s + (r.profit || 0), 0);
+  const auditTodayVolume = todayAudits.reduce((s, r) => s + (r.pool || 0), 0);
+  const auditMonthVolume = monthAudits.reduce((s, r) => s + (r.pool || 0), 0);
+  const auditTodayBets = todayAudits.reduce((s, r) => s + (r.bets || 0), 0);
+
+  const allTimeProfit = (Number(profit) || 0) / 100;
+  const allTimeVolume = (Number(volume) || 0) / 100;
+  const allTimeBets = Number(betCount) || 0;
+
+  const houseProfitToday = profitTodayCents != null ? (Number(profitTodayCents) || 0) / 100 : (auditTodayProfit > 0 ? auditTodayProfit : allTimeProfit);
+  const houseProfitMonth = profitMonthCents != null ? (Number(profitMonthCents) || 0) / 100 : (auditMonthProfit > 0 ? auditMonthProfit : allTimeProfit);
+  const volumeToday = volumeTodayCents != null ? (Number(volumeTodayCents) || 0) / 100 : (auditTodayVolume > 0 ? auditTodayVolume : allTimeVolume);
+  const volumeMonth = volumeMonthCents != null ? (Number(volumeMonthCents) || 0) / 100 : (auditMonthVolume > 0 ? auditMonthVolume : allTimeVolume);
+  const betsToday = betsTodayCount != null ? Number(betsTodayCount) : (auditTodayBets > 0 ? auditTodayBets : allTimeBets);
+
+  // Live active round running profit estimation across active tables
+  let liveBoardRunningProfit = 0;
+  for (const interval of [30, 60, 180, 300]) {
+    const pId = `${interval}-${Math.floor(Date.now() / (interval * 1000)) * (interval * 1000)}`;
+    const bRaw = await kv.get(`live:board:${pId}`);
+    if (bRaw) {
+      try {
+        const b = JSON.parse(bRaw);
+        if (b.totals?.amount) {
+          liveBoardRunningProfit += Math.round(b.totals.amount * 0.6);
+        }
+      } catch {}
+    }
+  }
+
   return {
     users: {
       total: rows.length,
@@ -216,19 +340,37 @@ const overview = async (kv: KV) => {
       agents: rows.filter((r) => r.role === 'agent').length,
     },
     game: {
-      volume: (Number(volume) || 0) / 100,
-      houseProfit: (Number(profit) || 0) / 100,
-      bets: Number(betCount) || 0,
+      volume: allTimeVolume,
+      volumeToday,
+      volumeMonth,
+      houseProfit: allTimeProfit,
+      houseProfitToday,
+      houseProfitMonth,
+      liveBoardRunningProfit,
+      bets: allTimeBets,
+      betsToday,
     },
     money: {
       walletTotal: Math.round(rows.reduce((s, r) => s + r.balance, 0) * 100) / 100,
-      depositsPending: depRows.filter((r) => r.status === 'pending').length,
-      depositsPendingAmount: depRows.filter((r) => r.status === 'pending').reduce((s, r) => s + r.amount, 0),
-      depositsToday: depRows.filter((r) => r.status === 'approved' && isToday(r.reviewedAt)).reduce((s, r) => s + r.credited, 0),
-      withdrawalsPending: wdRows.filter((r) => r.status === 'pending').length,
-      withdrawalsPendingAmount: wdRows.filter((r) => r.status === 'pending').reduce((s, r) => s + r.amount, 0),
-      withdrawalsToday: wdRows.filter((r) => r.status === 'paid' && isToday(r.reviewedAt)).reduce((s, r) => s + r.amount, 0),
-      bonusesToday: money.filter((e) => (e.type === 'referral' || e.type === 'commission') && e.at >= today).reduce((s, e) => s + e.amount, 0),
+      depositsPending,
+      depositsPendingAmount,
+      depositsToday,
+      depositsMonth,
+      depositsAllTime,
+      depositsAcceptedCountToday,
+      depositsAcceptedCountTotal,
+      withdrawalsPending,
+      withdrawalsPendingAmount,
+      withdrawalsToday,
+      withdrawalsMonth,
+      withdrawalsAllTime,
+      withdrawalsAcceptedCountToday,
+      withdrawalsAcceptedCountTotal,
+      bonusesToday,
+      bonusesMonth,
+      bonusesTotal,
+      referralsToday,
+      commissionsToday,
     },
     activity: feed,
   };

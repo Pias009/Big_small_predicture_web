@@ -26,6 +26,7 @@ import type {
 import type { LiveBoard } from '../live/board';
 import { periodOf } from '../engine/wingo';
 import { DEFAULT_HOUSE_RISK_SETTINGS } from '../engine/houseRiskEngine';
+import { tk } from '../admin/ui';
 import type { SharedTableProps } from './SharedTableControls';
 
 interface AdminDashboardProps {
@@ -259,7 +260,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </div>
 
       {/* ========================================================================= */}
-      {/* 2. MAIN 2-COLUMN GRID: POOL RADAR vs HOUSE YIELD TARGET                   */}
+      {/* 2. SEPARATED PROFIT METRICS: LIVE BOARD vs DAILY vs MONTHLY               */}
+      {/* ========================================================================= */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-2.5 flex items-center justify-between font-mono shadow-sm">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="text-[11px] font-bold text-emerald-300 uppercase">Live Board Running Profit</span>
+          </div>
+          <span className="text-sm font-black text-emerald-400">
+            +{tk(aiSuggestion.profit || stats.liveBoardRunningProfit || 0)}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-4 py-2.5 flex items-center justify-between font-mono shadow-sm">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold text-amber-300 uppercase">Today's House Profit</span>
+          </div>
+          <span className="text-sm font-black text-amber-300">
+            {stats.dailyHouseProfit !== undefined && stats.dailyHouseProfit < 0 ? '-' : '+'}
+            {tk(stats.dailyHouseProfit ?? stats.netAdminProfit, 0)}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 px-4 py-2.5 flex items-center justify-between font-mono shadow-sm">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-bold text-sky-300 uppercase">Monthly House Profit</span>
+          </div>
+          <span className="text-sm font-black text-sky-300">
+            {stats.monthlyHouseProfit !== undefined && stats.monthlyHouseProfit < 0 ? '-' : '+'}
+            {tk(stats.monthlyHouseProfit ?? stats.netAdminProfit, 0)}
+          </span>
+        </div>
+      </div>
+
+      {/* ========================================================================= */}
+      {/* 3. MAIN 2-COLUMN GRID: POOL RADAR vs HOUSE YIELD TARGET                   */}
       {/* ========================================================================= */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* LEFT: LIVE POOL & SPREAD RADAR */}

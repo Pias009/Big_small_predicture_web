@@ -64,16 +64,38 @@ export interface StorageInfo {
 
 export interface Overview extends StorageInfo {
   users: { total: number; newToday: number; activeToday: number; online: number; blocked: number; agents: number };
-  game: { volume: number; houseProfit: number; bets: number };
+  game: {
+    volume: number;
+    volumeToday: number;
+    volumeMonth: number;
+    houseProfit: number;
+    houseProfitToday: number;
+    houseProfitMonth: number;
+    liveBoardRunningProfit: number;
+    bets: number;
+    betsToday: number;
+  };
   money: {
     walletTotal: number;
     depositsPending: number;
     depositsPendingAmount: number;
     depositsToday: number;
+    depositsMonth: number;
+    depositsAllTime: number;
+    depositsAcceptedCountToday: number;
+    depositsAcceptedCountTotal: number;
     withdrawalsPending: number;
     withdrawalsPendingAmount: number;
     withdrawalsToday: number;
+    withdrawalsMonth: number;
+    withdrawalsAllTime: number;
+    withdrawalsAcceptedCountToday: number;
+    withdrawalsAcceptedCountTotal: number;
     bonusesToday: number;
+    bonusesMonth: number;
+    bonusesTotal: number;
+    referralsToday: number;
+    commissionsToday: number;
   };
   activity: Footprint[];
 }

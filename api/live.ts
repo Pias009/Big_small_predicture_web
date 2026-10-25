@@ -238,7 +238,17 @@ const settle = async (
     profit,
     settledBy,
   };
-  await kv.incrby(K.profit, profit * 100);
+  const todayKey = new Date(startMs).toISOString().slice(0, 10);
+  const monthKey = new Date(startMs).toISOString().slice(0, 7);
+  await Promise.all([
+    kv.incrby(K.profit, Math.round(profit * 100)),
+    kv.incrby(`live:profit:day:${todayKey}`, Math.round(profit * 100)),
+    kv.incrby(`live:profit:month:${monthKey}`, Math.round(profit * 100)),
+    kv.incrby(`live:volume:day:${todayKey}`, Math.round(totals.amount * 100)),
+    kv.incrby(`live:volume:month:${monthKey}`, Math.round(totals.amount * 100)),
+    kv.incrby(`live:count:day:${todayKey}`, totals.count),
+    kv.incrby(`live:count:month:${monthKey}`, totals.count),
+  ]);
   await kv.lpush(K.audit(interval), JSON.stringify(row));
   await kv.ltrim(K.audit(interval), 0, 19);
 };
@@ -372,11 +382,15 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
 
 const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> => {
   const p = period(interval);
-  const [board, volume, count, profit, current, overrideRaw, ...audits] = await Promise.all([
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const monthKey = new Date().toISOString().slice(0, 7);
+  const [board, volume, count, profit, profitDay, profitMonth, current, overrideRaw, ...audits] = await Promise.all([
     buildBoard(kv, interval),
     kv.get(K.volume),
     kv.get(K.count),
     kv.get(K.profit),
+    kv.get(`live:profit:day:${todayKey}`),
+    kv.get(`live:profit:month:${monthKey}`),
     kv.lrange(K.bets(p.id)),
     kv.get(K.override(interval)),
     ...INTERVALS.map((i) => kv.lrange(K.audit(i))),
@@ -404,7 +418,22 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
   const activeOverride = overrideRaw ? JSON.parse(overrideRaw) : null;
   const audit = audits
     .flat()
-    .map((r) => JSON.parse(r) as AuditRow)
+    .map((r) => {
+      try { return JSON.parse(r) as AuditRow; } catch { return null; }
+    })
+    .filter((x): x is AuditRow => !!x);
+
+  const sinceMidnight = new Date(); sinceMidnight.setHours(0, 0, 0, 0);
+  const todayMs = sinceMidnight.getTime();
+  const sinceMonthStart = new Date(); sinceMonthStart.setDate(1); sinceMonthStart.setHours(0, 0, 0, 0);
+  const monthMs = sinceMonthStart.getTime();
+
+  const auditDayProfit = audit.filter((r) => r.startMs >= todayMs).reduce((s, r) => s + (r.profit || 0), 0);
+  const auditMonthProfit = audit.filter((r) => r.startMs >= monthMs).reduce((s, r) => s + (r.profit || 0), 0);
+  const netProfitTotal = (Number(profit) || 0) / 100;
+  const dailyProfit = profitDay != null ? (Number(profitDay) || 0) / 100 : (auditDayProfit > 0 ? auditDayProfit : netProfitTotal);
+  const monthlyProfit = profitMonth != null ? (Number(profitMonth) || 0) / 100 : (auditMonthProfit > 0 ? auditMonthProfit : netProfitTotal);
+
   let riskSettings: HouseRiskSettings = DEFAULT_HOUSE_RISK_SETTINGS;
   try {
     const raw = await kv.get(K.riskSettings);
@@ -436,7 +465,10 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
     stats: {
       totalVolume: (Number(volume) || 0) / 100,
       totalBets: Number(count) || 0,
-      netProfit: (Number(profit) || 0) / 100,
+      netProfit: netProfitTotal,
+      dailyProfit,
+      monthlyProfit,
+      liveBoardRunningProfit: Math.max(0, algoProfit),
     },
     liability: {
       pool,
