@@ -5,7 +5,7 @@ import type { Bet, BetPick, IntervalSeconds, Round } from '../../types/game';
 import { AppBar, IconButton, NoticeBar } from '../../ui/Bars';
 import { Ball } from '../../ui/Ball';
 import { INTERVAL_NAMES, money } from '../../ui/format';
-import { periodOf, FIXED_ODDS } from '../../engine/wingo';
+import { periodOf, FIXED_ODDS, getBetCategory, MAX_BET_CATEGORIES_PER_ROUND, type BetCategory } from '../../engine/wingo';
 import { soundEffects, soundManager } from '../../utils/audio';
 import { Sheet } from '../../ui/Sheet';
 import { AnimatedNumber } from '../../ui/AnimatedNumber';
@@ -148,15 +148,44 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
     };
   }, [history, round]);
 
+  const [catWarning, setCatWarning] = useState<string | null>(null);
+
+  const activeRoundBets = useMemo(
+    () => myBets.filter((b) => b.round_id === round?.id || b.status === 'pending'),
+    [myBets, round?.id]
+  );
+  const usedCategories = useMemo(
+    () => new Set(activeRoundBets.map((b) => getBetCategory(b.choice))),
+    [activeRoundBets]
+  );
+  const isCategoryLocked = (cat: BetCategory) =>
+    usedCategories.size >= MAX_BET_CATEGORIES_PER_ROUND && !usedCategories.has(cat);
+
   const choose = (p: BetPick) => {
     if (locked) return;
+    const cat = getBetCategory(p);
+    if (isCategoryLocked(cat)) {
+      soundEffects.lockWarning();
+      const activeNames = [...usedCategories].map((c) => (c === 'SIZE' ? 'Big/Small' : c === 'COLOR' ? 'Colors' : 'Numbers')).join(' & ');
+      setCatWarning(`Max 2 categories per round. Active: ${activeNames}.`);
+      setTimeout(() => setCatWarning(null), 3500);
+      return;
+    }
     soundEffects.click();
     setPick(p);
   };
 
   // "Random" flickers across the numbers, then opens the sheet on one
   const randomPick = () => {
-    if (locked || randomTimer.current) return;
+    if (locked || isCategoryLocked('NUMBER') || randomTimer.current) {
+      if (isCategoryLocked('NUMBER')) {
+        soundEffects.lockWarning();
+        const activeNames = [...usedCategories].map((c) => (c === 'SIZE' ? 'Big/Small' : c === 'COLOR' ? 'Colors' : 'Numbers')).join(' & ');
+        setCatWarning(`Numbers locked this round. Active: ${activeNames}.`);
+        setTimeout(() => setCatWarning(null), 3500);
+      }
+      return;
+    }
     let steps = 0;
     randomTimer.current = setInterval(() => {
       const d = Math.floor(Math.random() * 10);
@@ -294,102 +323,158 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
 
           {/* Bet board */}
           <section aria-label="Place a bet" className="card relative overflow-hidden p-3">
-            <div className="grid grid-cols-3 gap-2 px-1">
-              {(
-                [
-                  ['GREEN', 'Green', 'from-green-400 to-green-600 text-night shadow-[0_0_22px_-6px_rgb(77_255_166/0.9)]'],
-                  ['VIOLET', 'Violet', 'from-violet-500 to-violet-600 text-white shadow-[0_0_22px_-6px_rgb(163_92_255/0.9)]'],
-                  ['RED', 'Red', 'from-red-500 to-red-600 text-white shadow-[0_0_22px_-6px_rgb(255_61_99/0.9)]'],
-                ] as const
-              ).map(([p, label, cls]) => (
-                <button
-                  key={p}
-                  onClick={() => choose(p)}
-                  className={`h-9 rounded-bl-[14px] rounded-tr-[14px] rounded-br-md rounded-tl-md bg-gradient-to-b text-sm font-extrabold transition-transform hover:-translate-y-0.5 active:scale-95 ${cls}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="mt-3 grid grid-cols-5 gap-x-2 gap-y-3 rounded-2xl bg-page p-3">
-              {Array.from({ length: 10 }, (_, d) => (
-                <motion.button
-                  key={d}
-                  onClick={() => choose(`N${d}` as BetPick)}
-                  aria-label={`Bet on number ${d}`}
-                  animate={
-                    winFlash === d
-                      ? { scale: [1, 1.25, 1, 1.25, 1.1], rotate: [0, -8, 8, -4, 0] }
-                      : { scale: randomFlash === d ? 1.18 : 1, rotate: 0 }
-                  }
-                  transition={winFlash === d ? { duration: 1.4 } : { type: 'spring', stiffness: 500, damping: 20 }}
-                  whileHover={{ y: -3 }}
-                  whileTap={{ scale: 0.9 }}
-                  className="grid place-items-center"
-                >
-                  <Ball
-                    digit={d}
-                    size={48}
-                    shine
-                    className={
-                      winFlash === d
-                        ? 'ring-4 ring-gold-300 shadow-[0_0_24px_6px_rgb(255_210_63/0.7)]'
-                        : randomFlash === d
-                        ? 'ring-4 ring-accent-400 shadow-[0_0_18px_4px_rgb(62_230_255/0.6)]'
-                        : ''
-                    }
-                  />
-                </motion.button>
-              ))}
-            </div>
-
-            <div className="mt-3 flex items-center gap-1.5">
-              <motion.button
-                onClick={randomPick}
-                whileTap={{ y: 2 }}
-                style={chip3d(RANDOM_CHIP, false)}
-                className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-extrabold text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.35)]"
-              >
-                Random
-              </motion.button>
-              <div className="flex min-w-0 flex-1 gap-1.5">
-                {MULTIPLIERS.map((m) => {
-                  const on = multiplier === m;
-                  const c = MULTIPLIER_CHIPS[m];
-                  return (
-                    <motion.button
-                      key={m}
-                      onClick={() => setMultiplier(m)}
-                      aria-pressed={on}
-                      whileTap={{ y: 2 }}
-                      animate={{ y: on ? 2 : 0, opacity: on ? 1 : 0.75 }}
-                      transition={{ type: 'spring', stiffness: 600, damping: 30 }}
-                      style={chip3d(c, on)}
-                      className={`h-8 min-w-0 flex-1 rounded-lg text-xs font-extrabold ${
-                        c.darkText ? 'text-night' : 'text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.35)]'
-                      } ${on ? 'ring-2 ring-white/90' : ''}`}
-                    >
-                      X{m}
-                    </motion.button>
-                  );
-                })}
+            {/* Max 2 Categories Policy Bar */}
+            <div className="mb-2.5 flex items-center justify-between rounded-xl bg-page/80 border border-white/[0.04] px-3 py-1.5 font-sans">
+              <div className="flex items-center gap-1.5">
+                <span className={`h-2 w-2 rounded-full ${usedCategories.size >= 2 ? 'bg-amber-400' : usedCategories.size === 1 ? 'bg-blue-400' : 'bg-emerald-400'} animate-pulse`} />
+                <span className="text-[11px] font-semibold text-ink-soft">
+                  {usedCategories.size === 0 && 'Pick up to 2 categories this round'}
+                  {usedCategories.size === 1 && `1/2 categories active (${[...usedCategories].map(c => c === 'SIZE' ? 'Big/Small' : c === 'COLOR' ? 'Colors' : 'Numbers')[0]})`}
+                  {usedCategories.size >= 2 && `Max 2 categories active (${[...usedCategories].map(c => c === 'SIZE' ? 'Big/Small' : c === 'COLOR' ? 'Colors' : 'Numbers').join(' + ')})`}
+                </span>
               </div>
+              <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${usedCategories.size >= 2 ? 'bg-amber-400/15 text-amber-300 border border-amber-400/30' : 'bg-white/10 text-ink-mute'}`}>
+                {usedCategories.size}/2
+              </span>
             </div>
 
-            <div className="shine mt-3 flex h-12 overflow-hidden rounded-full shadow-[0_0_24px_-8px_rgb(255_143_31/0.7),0_0_24px_-8px_rgb(61_139_255/0.7)]">
-              <button
-                onClick={() => choose('BIG')}
-                className="flex-1 bg-gradient-to-b from-big-500 to-big-600 text-lg font-extrabold text-white active:brightness-95"
-              >
-                Big <span className="text-sm font-semibold opacity-90">×{FIXED_ODDS.SIZE}</span>
-              </button>
-              <button
-                onClick={() => choose('SMALL')}
-                className="flex-1 bg-gradient-to-b from-small-500 to-small-600 text-lg font-extrabold text-white active:brightness-95"
-              >
-                Small <span className="text-sm font-semibold opacity-90">×{FIXED_ODDS.SIZE}</span>
-              </button>
+            {catWarning && (
+              <div className="mb-2.5 rounded-xl border border-amber-500/40 bg-amber-950/70 p-2 text-center text-xs font-semibold text-amber-200">
+                ⚠️ {catWarning}
+              </div>
+            )}
+
+            {/* Colors */}
+            <div className={`relative transition-all duration-200 ${isCategoryLocked('COLOR') ? 'opacity-40 grayscale-[40%]' : ''}`}>
+              <div className="grid grid-cols-3 gap-2 px-1">
+                {(
+                  [
+                    ['GREEN', 'Green', 'from-green-400 to-green-600 text-night shadow-[0_0_22px_-6px_rgb(77_255_166/0.9)]'],
+                    ['VIOLET', 'Violet', 'from-violet-500 to-violet-600 text-white shadow-[0_0_22px_-6px_rgb(163_92_255/0.9)]'],
+                    ['RED', 'Red', 'from-red-500 to-red-600 text-white shadow-[0_0_22px_-6px_rgb(255_61_99/0.9)]'],
+                  ] as const
+                ).map(([p, label, cls]) => (
+                  <button
+                    key={p}
+                    onClick={() => choose(p)}
+                    className={`h-9 rounded-bl-[14px] rounded-tr-[14px] rounded-br-md rounded-tl-md bg-gradient-to-b text-sm font-extrabold transition-transform hover:-translate-y-0.5 active:scale-95 ${cls}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {isCategoryLocked('COLOR') && (
+                <div
+                  onClick={() => choose('GREEN')}
+                  className="absolute inset-0 cursor-not-allowed flex items-center justify-center rounded-xl bg-black/40 backdrop-blur-[1px] text-[11px] font-bold text-white shadow-sm"
+                >
+                  🔒 Colors locked (2 categories active)
+                </div>
+              )}
+            </div>
+
+            {/* Numbers */}
+            <div className={`relative mt-3 transition-all duration-200 ${isCategoryLocked('NUMBER') ? 'opacity-40 grayscale-[40%]' : ''}`}>
+              <div className="grid grid-cols-5 gap-x-2 gap-y-3 rounded-2xl bg-page p-3">
+                {Array.from({ length: 10 }, (_, d) => (
+                  <motion.button
+                    key={d}
+                    onClick={() => choose(`N${d}` as BetPick)}
+                    aria-label={`Bet on number ${d}`}
+                    animate={
+                      winFlash === d
+                        ? { scale: [1, 1.25, 1, 1.25, 1.1], rotate: [0, -8, 8, -4, 0] }
+                        : { scale: randomFlash === d ? 1.18 : 1, rotate: 0 }
+                    }
+                    transition={winFlash === d ? { duration: 1.4 } : { type: 'spring', stiffness: 500, damping: 20 }}
+                    whileHover={{ y: -3 }}
+                    whileTap={{ scale: 0.9 }}
+                    className="grid place-items-center"
+                  >
+                    <Ball
+                      digit={d}
+                      size={48}
+                      shine
+                      className={
+                        winFlash === d
+                          ? 'ring-4 ring-gold-300 shadow-[0_0_24px_6px_rgb(255_210_63/0.7)]'
+                          : randomFlash === d
+                          ? 'ring-4 ring-accent-400 shadow-[0_0_18px_4px_rgb(62_230_255/0.6)]'
+                          : ''
+                      }
+                    />
+                  </motion.button>
+                ))}
+              </div>
+
+              <div className="mt-3 flex items-center gap-1.5">
+                <motion.button
+                  onClick={randomPick}
+                  whileTap={{ y: 2 }}
+                  style={chip3d(RANDOM_CHIP, false)}
+                  className="h-8 shrink-0 rounded-lg px-2.5 text-xs font-extrabold text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.35)]"
+                >
+                  Random
+                </motion.button>
+                <div className="flex min-w-0 flex-1 gap-1.5">
+                  {MULTIPLIERS.map((m) => {
+                    const on = multiplier === m;
+                    const c = MULTIPLIER_CHIPS[m];
+                    return (
+                      <motion.button
+                        key={m}
+                        onClick={() => setMultiplier(m)}
+                        aria-pressed={on}
+                        whileTap={{ y: 2 }}
+                        animate={{ y: on ? 2 : 0, opacity: on ? 1 : 0.75 }}
+                        transition={{ type: 'spring', stiffness: 600, damping: 30 }}
+                        style={chip3d(c, on)}
+                        className={`h-8 min-w-0 flex-1 rounded-lg text-xs font-extrabold ${
+                          c.darkText ? 'text-night' : 'text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.35)]'
+                        } ${on ? 'ring-2 ring-white/90' : ''}`}
+                      >
+                        X{m}
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {isCategoryLocked('NUMBER') && (
+                <div
+                  onClick={() => choose('N0')}
+                  className="absolute inset-0 cursor-not-allowed flex items-center justify-center rounded-2xl bg-black/40 backdrop-blur-[1px] text-[12px] font-bold text-white shadow-sm"
+                >
+                  🔒 Numbers locked (2 categories active)
+                </div>
+              )}
+            </div>
+
+            {/* Big / Small */}
+            <div className={`relative mt-3 transition-all duration-200 ${isCategoryLocked('SIZE') ? 'opacity-40 grayscale-[40%]' : ''}`}>
+              <div className="shine flex h-12 overflow-hidden rounded-full shadow-[0_0_24px_-8px_rgb(255_143_31/0.7),0_0_24px_-8px_rgb(61_139_255/0.7)]">
+                <button
+                  onClick={() => choose('BIG')}
+                  className="flex-1 bg-gradient-to-b from-big-500 to-big-600 text-lg font-extrabold text-white active:brightness-95"
+                >
+                  Big <span className="text-sm font-semibold opacity-90">×{FIXED_ODDS.SIZE}</span>
+                </button>
+                <button
+                  onClick={() => choose('SMALL')}
+                  className="flex-1 bg-gradient-to-b from-small-500 to-small-600 text-lg font-extrabold text-white active:brightness-95"
+                >
+                  Small <span className="text-sm font-semibold opacity-90">×{FIXED_ODDS.SIZE}</span>
+                </button>
+              </div>
+
+              {isCategoryLocked('SIZE') && (
+                <div
+                  onClick={() => choose('BIG')}
+                  className="absolute inset-0 cursor-not-allowed flex items-center justify-center rounded-full bg-black/40 backdrop-blur-[1px] text-[12px] font-bold text-white shadow-sm"
+                >
+                  🔒 Big / Small locked (2 categories active)
+                </div>
+              )}
             </div>
 
             {/* Last 5 seconds: betting closed */}
@@ -463,6 +548,9 @@ export const WinGoPage: React.FC<WinGoPageProps> = ({
             <li>
               <b className="text-big-400">Big</b> (5–9) and <b className="text-small-400">Small</b> (0–4) each pay ×{FIXED_ODDS.SIZE}: your stake back plus
               94% profit.
+            </li>
+            <li>
+              <b className="text-amber-300">Category Limit:</b> You can bet on a maximum of 2 categories per round (Size, Color, Number). Covering all 3 categories at once is restricted to maintain fair play.
             </li>
           </ul>
           <p>Total stake = amount × quantity × multiplier. Play responsibly, 18+ only.</p>

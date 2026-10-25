@@ -18,7 +18,7 @@ import type {
   OddsUpdatePayload,
   StateSyncPayload,
 } from '../types/game.ts';
-import { FIXED_ODDS, payoutMultiplier } from './wingo.ts';
+import { FIXED_ODDS, payoutMultiplier, getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from './wingo.ts';
 import {
   DEFAULT_HOUSE_RISK_SETTINGS,
   initialRolling12hStats,
@@ -478,6 +478,14 @@ export class GameEngine {
     if (round.status === 'paused') return { ok: false, message: 'Round is currently paused by admin.' };
     if (round.status === 'locked' || round.remaining_seconds <= 5) {
       return { ok: false, message: 'Betting is locked (closes 5s before round end). Wait for next round.' };
+    }
+
+    // Anti-Hedging: Max 2 categories per round
+    const userRoundBets = this.betsLedger.filter((b) => b.round_id === round.id && b.user_id === user.id);
+    const activeCategories = new Set(userRoundBets.map((b) => getBetCategory(b.choice)));
+    const targetCategory = getBetCategory(payload.choice);
+    if (!activeCategories.has(targetCategory) && activeCategories.size >= MAX_BET_CATEGORIES_PER_ROUND) {
+      return { ok: false, message: 'Max 2 bet categories allowed per round (e.g. Size + Color). Cross-hedging across all 3 is restricted.' };
     }
 
     user.balance = Number((user.balance - amount).toFixed(2));

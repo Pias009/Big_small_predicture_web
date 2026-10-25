@@ -26,6 +26,16 @@ export const FIXED_ODDS = {
 
 export const isNumberPick = (pick: BetPick): pick is `N${Digit}` => pick.startsWith('N');
 
+export type BetCategory = 'SIZE' | 'COLOR' | 'NUMBER';
+
+export const MAX_BET_CATEGORIES_PER_ROUND = 2;
+
+export const getBetCategory = (pick: BetPick): BetCategory => {
+  if (pick === 'BIG' || pick === 'SMALL') return 'SIZE';
+  if (pick === 'GREEN' || pick === 'RED' || pick === 'VIOLET') return 'COLOR';
+  return 'NUMBER';
+};
+
 /** Payout multiplier for a pick given the drawn digit; 0 when the pick lost. */
 export const payoutMultiplier = (pick: BetPick, digit: number): number => {
   const colors = colorsOf(digit);

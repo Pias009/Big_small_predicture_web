@@ -20,6 +20,7 @@ import { authUser, balanceOf, credit, debit } from './_wallet.js';
 import { accrueAgent, bumpStat, getProfile, track, U } from './_users.js';
 import { drawDigit, drawSecret } from './draw.js';
 import { maskName, payoutFor, summarize, type LiveBet, type LiveBoard, type StoredBet, type TableSettings } from '../src/live/board.js';
+import { getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from '../src/engine/wingo.js';
 import {
   DEFAULT_HOUSE_RISK_SETTINGS,
   initialRolling12hStats,
@@ -381,8 +382,17 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
   const settings = await readSettings(kv);
   if (settings.paused[interval]) return fail(409, 'Betting on this table is paused. Please try again later.');
   if (settings.maxStake && amount > settings.maxStake) return fail(409, `The maximum bet is ৳${settings.maxStake.toLocaleString()}`);
+  const placed = parseBets(await kv.lrange(K.bets(p.id)));
+
+  // Anti-Hedging: Restrict each player to a maximum of 2 categories per round (Size, Color, Number)
+  const userRoundBets = placed.filter((b) => b.userId === userId);
+  const activeCategories = new Set(userRoundBets.map((b) => getBetCategory(b.choice)));
+  const targetCategory = getBetCategory(choice as StoredBet['choice']);
+  if (!activeCategories.has(targetCategory) && activeCategories.size >= MAX_BET_CATEGORIES_PER_ROUND) {
+    return fail(400, 'Max 2 bet categories allowed per round (e.g. Size + Color). Cross-hedging across all 3 is restricted.');
+  }
+
   if (settings.payoutCap) {
-    const placed = parseBets(await kv.lrange(K.bets(p.id)));
     if (worstPayout([...placed, { choice: choice as StoredBet['choice'], amount }]) > settings.payoutCap) {
       return fail(409, 'This period is full. Please bet on the next one.');
     }

@@ -21,7 +21,7 @@ import type {
   StateSyncPayload,
   User,
 } from '../types/game.ts';
-import { FIXED_ODDS, payoutMultiplier } from './wingo.ts';
+import { FIXED_ODDS, payoutMultiplier, getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from './wingo.ts';
 import { INTERVALS, defaultUsers, type PlaceBetResult } from './gameEngine.ts';
 import { fetchDraws, localDigit, type DrawResult } from './drawSource.ts';
 
@@ -330,6 +330,14 @@ export class ClockEngine {
     const remaining = Math.ceil((Date.parse(round.ends_at) - this.now()) / 1000);
     if (remaining <= LOCK_SECONDS) {
       return { ok: false, message: 'Betting is locked (closes 5s before round end). Wait for next round.' };
+    }
+
+    // Anti-Hedging: Max 2 categories per round
+    const userRoundBets = this.bets.filter((b) => b.round_id === round.id && b.user_id === user.id);
+    const activeCategories = new Set(userRoundBets.map((b) => getBetCategory(b.choice)));
+    const targetCategory = getBetCategory(payload.choice);
+    if (!activeCategories.has(targetCategory) && activeCategories.size >= MAX_BET_CATEGORIES_PER_ROUND) {
+      return { ok: false, message: 'Max 2 bet categories allowed per round (e.g. Size + Color). Cross-hedging across all 3 is restricted.' };
     }
 
     user.balance = Number((user.balance - amount).toFixed(2));

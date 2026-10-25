@@ -22,7 +22,7 @@ import { AdminApp } from './admin/AdminApp';
 import { connectGame, LocalSocket, type GameSocket } from './engine/localSocket';
 import { liveApi, storedAdminKey, type LiveAdminData } from './live/client';
 import { maskName, summarize, type LiveBoard } from './live/board';
-import { FIXED_ODDS, payoutMultiplier, periodOf, pickLabel } from './engine/wingo';
+import { FIXED_ODDS, payoutMultiplier, periodOf, pickLabel, getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from './engine/wingo';
 import { getAccount, getAccountReferral, getSession, logout, maskedContact, updateAccountReferral, type Session } from './auth/auth';
 import { pendingRef, referralApi, ReferralError, type ReferralProfile } from './referral/client';
 import { depositApi, type MyDeposits } from './deposit/client';
@@ -702,6 +702,16 @@ export default function App() {
     if (!socket || !session || !currentUser) return;
     if (amount > currentUser.balance) return notify('error', 'Not enough balance. Deposit to keep playing.');
     if ((timers[activeInterval] ?? 0) <= 5) return notify('error', 'Betting is closed for this period');
+
+    // Anti-Hedging: Max 2 categories per round
+    const activeRoundBets = userBets.filter((b) => b.round_id === round?.id || b.status === 'pending');
+    const usedCategories = new Set(activeRoundBets.map((b) => getBetCategory(b.choice)));
+    const targetCategory = getBetCategory(pick);
+    if (!usedCategories.has(targetCategory) && usedCategories.size >= MAX_BET_CATEGORIES_PER_ROUND) {
+      soundEffects.lockWarning();
+      return notify('error', 'Max 2 bet categories allowed per round (e.g. Size + Color). Cross-hedging across all 3 is restricted.');
+    }
+
     soundEffects.chip();
     const emit = (betId?: string) =>
       socket.emit('PLACE_BET', { userId: session.userId, intervalSeconds: activeInterval, roundId: round?.id, choice: pick, amount, betId });
