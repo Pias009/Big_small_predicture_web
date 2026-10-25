@@ -269,12 +269,7 @@ const Shell: React.FC<{ game: React.ReactNode; onBack: () => void; gateMessage: 
 
         <main className="mx-auto w-full max-w-7xl px-3 py-4 sm:px-6 sm:py-6">
           {section === 'overview' && <OverviewPage go={navigate} />}
-          {section === 'game' && (
-            <>
-              <PageHeader title="Game control" sub="Live tables, pools, liability and table limits" />
-              {game}
-            </>
-          )}
+          {section === 'game' && game}
           {section === 'risk' && <RiskPage onUser={setUserId} go={navigate} />}
           {section === 'users' && <UsersPage onUser={setUserId} />}
           {section === 'footprints' && <FootprintsPage onUser={setUserId} />}

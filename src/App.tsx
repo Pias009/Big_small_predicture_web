@@ -807,16 +807,21 @@ export default function App() {
           onBack={() => go('home')}
           game={
             <div className="space-y-4">
-              <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label="Table">
+              <div className="flex items-center gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Table Interval">
                 {INTERVALS.map((s) => (
                   <button
                     key={s}
                     role="tab"
                     aria-selected={s === activeInterval}
                     onClick={() => setActiveInterval(s)}
-                    className={`h-9 shrink-0 rounded-lg px-4 text-sm font-semibold ${s === activeInterval ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`}
+                    className={`h-10 shrink-0 cursor-pointer rounded-2xl px-5 text-xs font-black transition-all border flex items-center gap-2 ${
+                      s === activeInterval
+                        ? 'border-amber-300 bg-amber-400 text-slate-950 shadow-lg shadow-amber-400/20 scale-[1.02]'
+                        : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
                   >
-                    {INTERVAL_NAMES[s]}
+                    <span className={`h-2 w-2 rounded-full ${s === activeInterval ? 'bg-slate-950' : 'bg-amber-400'}`} />
+                    <span>{INTERVAL_NAMES[s]}</span>
                   </button>
                 ))}
               </div>
