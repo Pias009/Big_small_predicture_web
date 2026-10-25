@@ -1,18 +1,12 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import {
   ShieldAlert,
-  Sliders,
   DollarSign,
   TrendingUp,
   Users,
   AlertTriangle,
-  Play,
-  Pause,
   Bot,
   Zap,
-  Sparkles,
-  RotateCcw,
-  CheckCircle2,
 } from 'lucide-react';
 import type {
   IntervalSeconds,
@@ -24,8 +18,8 @@ import type {
 } from '../types/game';
 import type { LiveBoard } from '../live/board';
 import { periodOf } from '../engine/wingo';
-import { SharedTableControls, type SharedTableProps } from './SharedTableControls';
-import { HouseRiskControlCard } from './HouseRiskControlCard';
+import type { SharedTableProps } from './SharedTableControls';
+import { SimpleGameControlCenter } from './SimpleGameControlCenter';
 
 interface AdminDashboardProps {
   activeInterval: IntervalSeconds;
@@ -80,8 +74,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onForceOutcome,
   sharedTable,
 }) => {
-  const isPaused = settings.isPaused[activeInterval];
-
   // Pools & breakdown
   const totalBig = liveBoard?.totals?.big ?? currentRound?.total_big_pool ?? 0;
   const totalSmall = liveBoard?.totals?.small ?? currentRound?.total_small_pool ?? 0;
@@ -108,34 +100,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ? { choice: settings.manualOverrideChoice[activeInterval], digit: null }
       : null
   );
-
-  // Algorithmic Suggestion Calculation
-  const algo = useMemo(() => {
-    if (liveFeed?.algoSuggestion) {
-      return {
-        choice: liveFeed.algoSuggestion.choice,
-        digit: liveFeed.algoSuggestion.digit,
-        maxProfit: liveFeed.algoSuggestion.maxProfit,
-        minLiability: liveFeed.algoSuggestion.minLiability,
-        rationale: `Minimizes house payout liability to ৳${liveFeed.algoSuggestion.minLiability.toFixed(0)} while capturing opposite pool.`,
-      };
-    }
-    // Calculate based on liability comparison
-    const chooseBig = liabilityBig <= liabilitySmall;
-    const choice: Choice = chooseBig ? 'BIG' : 'SMALL';
-    const suggestedDigit = chooseBig ? 7 : 2;
-    const maxProfit = chooseBig ? projProfitBig : projProfitSmall;
-    const minLiability = chooseBig ? liabilityBig : liabilitySmall;
-    return {
-      choice,
-      digit: suggestedDigit,
-      maxProfit,
-      minLiability,
-      rationale: chooseBig
-        ? `SMALL pool liability (৳${liabilitySmall.toFixed(0)}) exceeds BIG (৳${liabilityBig.toFixed(0)}). Drawing BIG maximizes house retention.`
-        : `BIG pool liability (৳${liabilityBig.toFixed(0)}) exceeds SMALL (৳${liabilitySmall.toFixed(0)}). Drawing SMALL maximizes house retention.`,
-    };
-  }, [liveFeed, liabilityBig, liabilitySmall, projProfitBig, projProfitSmall]);
 
   return (
     <div className="space-y-4 sm:space-y-6 animate-in fade-in duration-300">
@@ -460,159 +424,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </div>
 
-      {/* 50%-60% HOUSE RETENTION & 12H BANKROLL GOVERNOR (USER RULES) */}
-      <HouseRiskControlCard
-        settings={settings.houseRisk}
-        rolling12h={stats.rolling12h}
-        riskReason={liveFeed?.riskReason}
+      {/* UNIFIED GAME CONTROLS & WIN RATE MANAGER */}
+      <SimpleGameControlCenter
+        activeInterval={activeInterval}
+        settings={settings}
+        liveFeed={liveFeed}
+        activeOverride={currentArmedOverride}
         onUpdateSettings={onUpdateSettings}
+        onForceOutcome={onForceOutcome}
+        currentPool={currentPool}
+        liabilityBig={liabilityBig}
+        liabilitySmall={liabilitySmall}
+        projProfitBig={projProfitBig}
+        projProfitSmall={projProfitSmall}
+        totalVolume={stats.totalVolume}
       />
-
-      {/* ALGORITHM SUGGESTION / AI RISK OPTIMIZER CARD */}
-      <div className="bg-gradient-to-r from-purple-950/40 via-slate-900 to-indigo-950/40 border-2 border-purple-500/40 rounded-2xl p-4 sm:p-5 shadow-xl relative overflow-hidden">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-3 border-b border-purple-500/20 pb-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-purple-500/20 border border-purple-400/40 flex items-center justify-center text-purple-300">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
-                🤖 QUANT RISK ENGINE • ALGO SUGGESTION
-                <span className="text-[10px] bg-purple-500/20 text-purple-300 px-2 py-0.5 rounded-full border border-purple-500/30 font-mono font-bold">
-                  OPTIMAL HOUSE WINNER
-                </span>
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Calculates payout liabilities across all picks to maximize net profit retained by the house.
-              </p>
-            </div>
-          </div>
-
-          <button
-            onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: algo.choice, digit: algo.digit })}
-            className="w-full sm:w-auto px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-lg shadow-purple-950/50 cursor-pointer border border-purple-400/40 transition-all hover:scale-[1.02]"
-          >
-            <Zap className="w-3.5 h-3.5 fill-current text-amber-300" />
-            APPLY ALGO SUGGESTION (FORCE {algo.choice} #{algo.digit})
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs">
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-            <div className="text-[10px] uppercase text-slate-400 font-semibold">Recommended Outcome</div>
-            <div className="text-lg font-black text-amber-300 flex items-center gap-2 mt-0.5">
-              <span className={`px-2 py-0.5 rounded text-xs font-bold ${algo.choice === 'BIG' ? 'bg-emerald-950 text-emerald-300 border border-emerald-800' : 'bg-indigo-950 text-indigo-300 border border-indigo-800'}`}>
-                {algo.choice}
-              </span>
-              <span>Digit {algo.digit}</span>
-            </div>
-          </div>
-
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-            <div className="text-[10px] uppercase text-slate-400 font-semibold">Projected Net House Profit</div>
-            <div className="text-lg font-black text-emerald-400 mt-0.5">
-              +৳{Math.max(0, algo.maxProfit).toFixed(0)}
-            </div>
-          </div>
-
-          <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
-            <div className="text-[10px] uppercase text-slate-400 font-semibold">Minimized Liability</div>
-            <div className="text-lg font-black text-cyan-300 mt-0.5">
-              ৳{algo.minLiability.toFixed(0)}
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-2.5 text-[11px] text-slate-300 font-mono flex items-center gap-1.5">
-          <span className="text-purple-400 font-bold">Strategy:</span>
-          {algo.rationale}
-        </div>
-      </div>
-
-      {/* ADMIN FORCE WIN INTERVENTION PANEL */}
-      <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-lg space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div className="flex items-center gap-2">
-            <Zap className="w-4 h-4 text-amber-400" />
-            <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-200">
-              Admin Force Win Precision Controls ({activeInterval}s)
-            </h3>
-          </div>
-          <button
-            onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, clear: true })}
-            className="text-xs font-mono text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset to Fair Draw
-          </button>
-        </div>
-
-        {/* Big/Small Quick Buttons */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'BIG' })}
-            className={`py-3 px-4 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-2 ${
-              currentArmedOverride?.choice === 'BIG' && (currentArmedOverride?.digit === null || currentArmedOverride?.digit === undefined)
-                ? 'bg-emerald-500 text-slate-950 font-black border-emerald-300 shadow-lg shadow-emerald-500/30'
-                : 'bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 border-emerald-700/60'
-            }`}
-          >
-            <Zap className="w-4 h-4" />
-            FORCE BIG (5 - 9)
-          </button>
-          <button
-            onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, choice: 'SMALL' })}
-            className={`py-3 px-4 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center gap-2 ${
-              currentArmedOverride?.choice === 'SMALL' && (currentArmedOverride?.digit === null || currentArmedOverride?.digit === undefined)
-                ? 'bg-indigo-500 text-slate-950 font-black border-indigo-300 shadow-lg shadow-indigo-500/30'
-                : 'bg-indigo-950/50 hover:bg-indigo-900/60 text-indigo-300 border-indigo-700/60'
-            }`}
-          >
-            <Zap className="w-4 h-4" />
-            FORCE SMALL (0 - 4)
-          </button>
-        </div>
-
-        {/* 0-9 Digit Quick Matrix */}
-        <div>
-          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
-            <span>Force Exact Winning Digit (0 - 9):</span>
-            <span className="text-[10px] text-purple-400 font-mono font-normal">
-              ⚡ Purple glow = Algo recommended
-            </span>
-          </div>
-          <div className="grid grid-cols-5 sm:grid-cols-10 gap-2">
-            {Array.from({ length: 10 }, (_, d) => {
-              const isBig = d >= 5;
-              const isSelected = currentArmedOverride?.digit === d;
-              const isAlgoRecommended = algo.digit === d;
-              const colorBorder = d === 0 || d === 5 ? 'border-purple-500' : (d % 2 === 0 ? 'border-rose-500' : 'border-emerald-500');
-
-              return (
-                <button
-                  key={d}
-                  onClick={() => onForceOutcome?.({ intervalSeconds: activeInterval, digit: d, choice: isBig ? 'BIG' : 'SMALL' })}
-                  className={`relative py-2.5 rounded-xl font-mono text-sm font-black border-2 transition-all cursor-pointer flex flex-col items-center justify-center ${
-                    isSelected
-                      ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-lg shadow-amber-400/40 scale-105'
-                      : isAlgoRecommended
-                      ? `bg-purple-950/80 text-purple-200 border-purple-400 shadow-md shadow-purple-900/50 ring-2 ring-purple-500/40`
-                      : `bg-slate-950 hover:bg-slate-800 text-slate-200 ${colorBorder} hover:scale-105`
-                  }`}
-                >
-                  <span>{d}</span>
-                  <span className="text-[9px] font-sans font-semibold opacity-70">
-                    {isBig ? 'BIG' : 'SML'}
-                  </span>
-                  {isAlgoRecommended && !isSelected && (
-                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-purple-400 ring-2 ring-slate-900 animate-pulse" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
 
       {/* Overview Cards (Responsive 2-col on mobile, 4-col on desktop) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
@@ -680,43 +506,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       </div>
-
-      {/* Pause / Emergency Control */}
-      {sharedTable ? (
-        <SharedTableControls activeInterval={activeInterval} {...sharedTable} />
-      ) : (
-        <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-lg">
-          <div>
-            <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-200 flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-amber-400" />
-              Table Pause & Refund Control
-            </h3>
-            <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5">
-              Pausing stops this table's countdown and refunds every bet on the running round immediately.
-            </p>
-          </div>
-          <button
-            onClick={onTogglePause}
-            className={`w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer min-h-[40px] flex items-center justify-center gap-2 ${
-              isPaused
-                ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 shadow-lg shadow-emerald-950'
-                : 'bg-rose-950/40 hover:bg-rose-900/50 text-rose-300 border-rose-800/80'
-            }`}
-          >
-            {isPaused ? (
-              <>
-                <Play className="w-4 h-4 fill-current" />
-                Resume Countdown Engine ({activeInterval}s)
-              </>
-            ) : (
-              <>
-                <Pause className="w-4 h-4 fill-current" />
-                Emergency Pause & Refund
-              </>
-            )}
-          </button>
-        </div>
-      )}
 
       {/* Rounds Audit Ledger Table */}
       <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 sm:space-y-4 shadow-lg">
