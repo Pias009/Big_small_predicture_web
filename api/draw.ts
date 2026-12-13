@@ -14,6 +14,8 @@ import { getStore } from './_store.js';
 
 const INTERVALS = [30, 60, 180, 300];
 const MAX_COUNT = 50;
+/** How many of the newest ended rounds a read settles (the app asks for 3 when a round ends). */
+const SETTLE_ON_READ = 3;
 
 export const drawSecret = () => process.env.DRAW_SECRET || 'apex-dev-secret-set-DRAW_SECRET';
 
@@ -29,6 +31,14 @@ export const drawResults = async (secret: string, interval: number, count: numbe
     const startMs = lastEndedStart - i * len;
     return { startMs, roundId: `${interval}-${startMs}`, defaultDigit: drawDigit(secret, interval, startMs) };
   });
+
+  // The game screen settles its bets with these numbers, so settle the latest rounds on the server
+  // first: the result shown is then the one the wallet was paid on. Imported here, not at the top,
+  // because live.ts imports this file.
+  try {
+    const { settleRound } = await import('./live.js');
+    for (const item of items.slice(0, SETTLE_ON_READ)) await settleRound(kv, item.roundId);
+  } catch {}
 
   const results = await Promise.all(
     items.map(async (item) => {

@@ -317,27 +317,47 @@ export class ClockEngine {
     return user;
   }
 
-  placeBet(payload: { userId: string; intervalSeconds?: IntervalSeconds; choice: BetPick; amount: number; betId?: string }): PlaceBetResult {
+  /** The running round with this id, or one that already finished on this device. */
+  private findRound(interval: IntervalSeconds, id: string): Round | null {
+    const active = this.active[interval];
+    if (active?.id === id) return active;
+    return this.history[interval]?.find((r) => r.id === id) ?? null;
+  }
+
+  placeBet(payload: {
+    userId: string;
+    intervalSeconds?: IntervalSeconds;
+    roundId?: string;
+    choice: BetPick;
+    amount: number;
+    betId?: string;
+  }): PlaceBetResult {
     const user = this.users.get(payload.userId);
     if (!user) return { ok: false, message: 'User account not found' };
     const amount = Number(payload.amount);
     if (isNaN(amount) || amount <= 0) return { ok: false, message: 'Invalid bet amount' };
-    if (user.balance < amount) return { ok: false, message: 'Insufficient funds. Please top up your balance.' };
+    // A betId means the server already accepted the bet and took the stake from the wallet: record
+    // it whatever this device's balance copy or timer says, or the player loses track of money they spent.
+    const serverAccepted = !!payload.betId;
+    if (!serverAccepted && user.balance < amount) return { ok: false, message: 'Insufficient funds. Please top up your balance.' };
 
     const interval: IntervalSeconds = payload.intervalSeconds || 30;
-    const round = this.active[interval];
-    if (!round || this.settling.has(interval)) return { ok: false, message: 'The next period is starting. Try again in a moment.' };
+    const round = serverAccepted && payload.roundId ? this.findRound(interval, payload.roundId) : this.active[interval];
+    if (!round || (!serverAccepted && this.settling.has(interval))) return { ok: false, message: 'The next period is starting. Try again in a moment.' };
     const remaining = Math.ceil((Date.parse(round.ends_at) - this.now()) / 1000);
-    if (remaining <= LOCK_SECONDS) {
+    if (!serverAccepted && remaining <= LOCK_SECONDS) {
       return { ok: false, message: 'Betting is locked (closes 5s before round end). Wait for next round.' };
     }
 
-    // Anti-Hedging: Max 2 categories per round
+    // Anti-Hedging: Max 2 categories per round (the server checks this too)
     const userRoundBets = this.bets.filter((b) => b.round_id === round.id && b.user_id === user.id);
     const activeCategories = new Set(userRoundBets.map((b) => getBetCategory(b.choice)));
     const targetCategory = getBetCategory(payload.choice);
-    if (!activeCategories.has(targetCategory) && activeCategories.size >= MAX_BET_CATEGORIES_PER_ROUND) {
+    if (!serverAccepted && !activeCategories.has(targetCategory) && activeCategories.size >= MAX_BET_CATEGORIES_PER_ROUND) {
       return { ok: false, message: 'Max 2 bet categories allowed per round (e.g. Size + Color). Cross-hedging across all 3 is restricted.' };
+    }
+    if (serverAccepted && this.bets.some((b) => b.id === payload.betId)) {
+      return { ok: false, message: 'Bet already recorded' };
     }
 
     user.balance = Number((user.balance - amount).toFixed(2));
@@ -355,6 +375,8 @@ export class ClockEngine {
     };
     this.bets.unshift(bet);
     this.bets = this.bets.slice(0, 200);
+    // The server's reply came after this device already finished the round: settle it now
+    if (round.status === 'settled' && round.winning_digit != null) this.applyResult(round.id, round.winning_digit);
     this.onBetsChanged(this.bets);
     this.emit('USER_UPDATED', user);
     return { ok: true, bet, updatedBalance: user.balance };

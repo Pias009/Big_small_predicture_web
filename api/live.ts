@@ -231,9 +231,9 @@ export const resolveRoundDigit = async (
       }
 
       if (forcedDigit !== null) {
-        await kv.set(K.roundDigit(roundId), String(forcedDigit), SETTLED_TTL_SECONDS);
-        await kv.del(K.override(interval));
-        return { digit: forcedDigit, settledBy: 'admin_override' };
+        const final = await lockRoundDigit(kv, roundId, forcedDigit);
+        if (final === forcedDigit) await kv.del(K.override(interval));
+        return { digit: final, settledBy: 'admin_override' };
       }
     } catch {}
   }
@@ -254,11 +254,11 @@ export const resolveRoundDigit = async (
       playerSessions,
       roundId
     );
-    resolvedDigit = riskResult.digit;
+    resolvedDigit = await lockRoundDigit(kv, roundId, riskResult.digit);
     settledBy = riskResult.settledBy;
 
     // Apply rolling 12h bankroll & player session updates strictly once per round
-    if (await kv.setnx(K.riskApplied(roundId), '1', SETTLED_TTL_SECONDS)) {
+    if (resolvedDigit === riskResult.digit && (await kv.setnx(K.riskApplied(roundId), '1', SETTLED_TTL_SECONDS))) {
       const pool = bets.reduce((s, b) => s + b.amount, 0);
       const updated12h = update12hRollingBankroll(stats12h, pool, riskResult.houseProfit, Date.now(), riskSettings);
       updatePlayerSessions(playerSessions, minimalBets, resolvedDigit);
@@ -267,10 +267,21 @@ export const resolveRoundDigit = async (
         kv.set(K.riskPlayers, JSON.stringify(prunePlayerSessions(playerSessions))).catch(() => {}),
       ]);
     }
+  } else {
+    resolvedDigit = await lockRoundDigit(kv, roundId, natural);
   }
 
-  await kv.set(K.roundDigit(roundId), String(resolvedDigit), SETTLED_TTL_SECONDS);
   return { digit: resolvedDigit, settledBy };
+};
+
+/**
+ * Store a round's result once: the first request to finish wins and every later one (the
+ * screen's /api/draw, the wallet's settlement, the admin board) reads that same number back.
+ */
+const lockRoundDigit = async (kv: KV, roundId: string, digit: number): Promise<number> => {
+  if (await kv.setnx(K.roundDigit(roundId), String(digit), SETTLED_TTL_SECONDS)) return digit;
+  const stored = Number(await kv.get(K.roundDigit(roundId)));
+  return Number.isInteger(stored) && stored >= 0 && stored <= 9 ? stored : digit;
 };
 
 /** Pay a finished period's winners into their wallets and book the house result, exactly once. */
@@ -325,7 +336,7 @@ const settle = async (
 };
 
 /** Settle one finished round from its id (`<interval>-<startMs>`); a no-op if it already was. */
-const settleRound = async (kv: KV, roundId: string) => {
+export const settleRound = async (kv: KV, roundId: string) => {
   const [i, start] = roundId.split('-').map(Number);
   const interval = parseInterval(i);
   if (!interval || !(start + interval * 1000 <= Date.now())) return;
