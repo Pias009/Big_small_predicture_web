@@ -34,9 +34,8 @@ export const IconButton: React.FC<{ label: string; onClick?: () => void; childre
   <button
     onClick={onClick}
     aria-label={label}
-    className={`grid h-11 w-11 place-items-center rounded-full transition-colors ${
-      onBrand ? 'text-white hover:bg-white/15' : 'text-brand-600 hover:bg-brand-50'
-    }`}
+    className={`grid h-11 w-11 place-items-center rounded-full transition-colors ${onBrand ? 'text-white hover:bg-white/15' : 'text-brand-600 hover:bg-brand-50'
+      }`}
   >
     {children}
   </button>
@@ -50,7 +49,7 @@ export const NoticeBar: React.FC<{ text: string; onDetail: () => void; className
       <p className="inline-block animate-marquee whitespace-nowrap pl-[100%] text-sm text-ink-soft">{text}</p>
     </div>
     <button onClick={onDetail} className="btn-brand h-9 shrink-0 rounded-full px-4 text-sm font-bold">
-      Detail
+      Details
     </button>
   </div>
 );
