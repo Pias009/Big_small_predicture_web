@@ -622,7 +622,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* Segmented Preset Selector */}
           <div className="space-y-2">
             <div className="grid grid-cols-4 gap-1.5">
-              {[25, 35, 50, 65].map((rate) => (
+              {[35, 50, 60, 70].map((rate) => (
                 <button
                   key={rate}
                   type="button"

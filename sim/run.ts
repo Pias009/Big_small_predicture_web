@@ -8,15 +8,25 @@
  * Results go to sim/results/<time>/: results.json (everything) plus a users and a rounds CSV per
  * scenario run, which open as sheets in Excel or Google Sheets.
  *
- * Results come from drawDigit (the HMAC draw /api/draw and the game server use) and payouts from
- * payoutMultiplier (what settlement uses), so this measures the game's actual algorithm. Table
- * limits (max stake, payout cap) aren't applied.
+ * Results come from drawDigit (the HMAC draw /api/draw and the game server use) combined with
+ * resolveRiskOptimizedDigit (what live settlement uses unless --raw is passed) and payouts from
+ * payoutMultiplier (what settlement uses), so this measures the game's actual live algorithm.
+ * Table limits (max stake, payout cap) aren't applied.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { drawDigit } from '../api/draw.ts';
 import { colorsOf, payoutMultiplier, periodOf } from '../src/engine/wingo.ts';
+import {
+  DEFAULT_HOUSE_RISK_SETTINGS,
+  initialRolling12hStats,
+  resolveRiskOptimizedDigit,
+  update12hRollingBankroll,
+  updatePlayerSessions,
+  type MinimalBet,
+  type PlayerSessionStats,
+} from '../src/engine/houseRiskEngine.ts';
 import type { BetPick, IntervalSeconds } from '../src/types/game.ts';
 
 /* ------------------------------------------------------------------ config */
@@ -56,6 +66,10 @@ interface Config {
   repeat: number;
   /** Smallest bet; a player below this is out of money. */
   minBet: number;
+  /** Use live houseRiskEngine (default true; pass --raw to test pure HMAC drawDigit). */
+  useRiskEngine?: boolean;
+  /** Override target house margin percentage when useRiskEngine is true. */
+  targetHouseMarginPercent?: number;
   scenarios: Scenario[];
 }
 
@@ -148,15 +162,25 @@ const runScenario = (sc: Scenario, cfg: Config, secret: string, seed: number, fi
   let paidTotal = 0;
   const byPick: Record<string, { staked: number; paid: number; bets: number }> = {};
 
+  const useRisk = cfg.useRiskEngine !== false && !process.argv.includes('--raw');
+  const riskSettings = {
+    ...DEFAULT_HOUSE_RISK_SETTINGS,
+    ...(cfg.targetHouseMarginPercent !== undefined ? { targetHouseMarginPercent: cfg.targetHouseMarginPercent } : {}),
+  };
+  let stats12h = initialRolling12hStats(firstStart);
+  const sessions = new Map<string, PlayerSessionStats>();
+
   for (let r = 0; r < sc.rounds; r++) {
     const startMs = firstStart + r * len;
-    const digit = drawDigit(secret, cfg.interval, startMs);
+    const naturalDigit = drawDigit(secret, cfg.interval, startMs);
     let roundStaked = 0;
     let roundPaid = 0;
     let roundBets = 0;
     let winners = 0;
     let active = 0;
 
+    // Collect bets before resolving the digit so houseRiskEngine evaluates the full round pool
+    const roundPlacements: { player: Player; kind: PickKind; pick: BetPick; stake: number }[] = [];
     for (const p of players) {
       if (p.balance < cfg.minBet) continue;
       active++;
@@ -168,6 +192,28 @@ const runScenario = (sc: Scenario, cfg: Config, secret: string, seed: number, fi
       const stake = Math.min(Math.max(cfg.minBet, Math.round(wanted)), Math.floor(p.balance));
       const kind = weighted(rand, sc.picks);
       const pick = (kind === 'NUMBER' ? `N${Math.floor(rand() * 10)}` : kind) as BetPick;
+      roundPlacements.push({ player: p, kind, pick, stake });
+    }
+
+    const minimalBets: MinimalBet[] = roundPlacements.map((x) => ({
+      userId: x.player.id,
+      choice: x.pick,
+      amount: x.stake,
+    }));
+
+    const digit = useRisk && minimalBets.length > 0
+      ? resolveRiskOptimizedDigit(
+          minimalBets,
+          naturalDigit,
+          riskSettings,
+          stats12h,
+          undefined,
+          sessions,
+          `${cfg.interval}-${startMs}`
+        ).digit
+      : naturalDigit;
+
+    for (const { player: p, kind, pick, stake } of roundPlacements) {
       const payout = round2(stake * payoutMultiplier(pick, digit));
 
       p.balance = round2(p.balance - stake + payout);
@@ -189,6 +235,10 @@ const runScenario = (sc: Scenario, cfg: Config, secret: string, seed: number, fi
     }
 
     const house = round2(roundStaked - roundPaid);
+    if (useRisk && minimalBets.length > 0) {
+      stats12h = update12hRollingBankroll(stats12h, roundStaked, house, startMs + len, riskSettings);
+      updatePlayerSessions(sessions, minimalBets, digit, startMs + len);
+    }
     houseTotal = round2(houseTotal + house);
     stakedTotal += roundStaked;
     paidTotal += roundPaid;
@@ -267,7 +317,7 @@ const runScenario = (sc: Scenario, cfg: Config, secret: string, seed: number, fi
 
 /* ------------------------------------------------------------------ main */
 
-const configPath = path.resolve(process.argv[2] || 'sim/scenarios.json');
+const configPath = path.resolve(process.argv.filter((a) => !a.startsWith('--'))[2] || 'sim/scenarios.json');
 const cfg = JSON.parse(readFileSync(configPath, 'utf8')) as Config;
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const outDir = path.resolve('sim/results', stamp);

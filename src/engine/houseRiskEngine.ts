@@ -20,11 +20,11 @@ import type { BetPick } from '../types/game.ts';
 import { payoutMultiplier } from './wingo.ts';
 
 export interface HouseRiskSettings {
-  /** Target house win margin percentage (default 35%) */
+  /** Target house win margin percentage (default 60%) */
   targetHouseMarginPercent: number;
-  /** Minimum house win margin percentage (default 25%) */
+  /** Minimum house win margin percentage (default 50%) */
   minHouseMarginPercent: number;
-  /** Maximum house win margin percentage (default 45%) */
+  /** Maximum house win margin percentage (default 70%) */
   maxHouseMarginPercent: number;
   /** Threshold above which a single bet is considered 'Heavy' / Whale (BDT) (default 500) */
   heavyBetThreshold: number;
@@ -41,9 +41,9 @@ export interface HouseRiskSettings {
 }
 
 export const DEFAULT_HOUSE_RISK_SETTINGS: HouseRiskSettings = {
-  targetHouseMarginPercent: 35.0,
-  minHouseMarginPercent: 25.0,
-  maxHouseMarginPercent: 45.0,
+  targetHouseMarginPercent: 60.0,
+  minHouseMarginPercent: 50.0,
+  maxHouseMarginPercent: 70.0,
   heavyBetThreshold: 500,
   twelveHourCushionPercent: 20.0,
   cushionTightenThreshold: 10.0,
@@ -72,7 +72,7 @@ export const initialRolling12hStats = (now = Date.now()): Rolling12hStats => ({
   cushionRemaining: 2000,
   cushionPercentLeft: 100,
   status: 'HEALTHY',
-  houseWinRate: 35.0,
+  houseWinRate: 60.0,
   lastCycleProfit: 10000,
 });
 
@@ -328,7 +328,7 @@ export function resolveRiskOptimizedDigit(
   naturalDigit: number,
   settings: HouseRiskSettings = DEFAULT_HOUSE_RISK_SETTINGS,
   stats12h: Rolling12hStats = initialRolling12hStats(),
-  manualOverride?: { digit?: number | null; choice?: 'BIG' | 'SMALL' | null },
+  manualOverride?: { digit?: number | null; choice?: 'BIG' | 'SMALL' | 'GREEN' | 'RED' | 'VIOLET' | null },
   playerSessions?: Map<string, PlayerSessionStats>,
   roundSeed?: string
 ): RiskResolutionResult {
@@ -568,67 +568,70 @@ export function resolveRiskOptimizedDigit(
     const winDigits = candidates.filter((c) => c.payout > stake);
     const loseDigits = candidates.filter((c) => c.profit >= 0);
 
-    // Effective margin ramps smoothly from early warm-up (~15%) to configured targetHouseMarginPercent
+    // Effective margin ramps smoothly from early warm-up to configured targetHouseMarginPercent
     const targetMargin = clamp(settings.targetHouseMarginPercent / 100, 0.10, 0.90);
-    const maturity = clamp(session.roundsPlayed / (warmupRounds * 2), 0, 1);
-    const earlyMargin = Math.min(targetMargin, 0.15);
+    const maturity = clamp(session.roundsPlayed / warmupRounds, 0, 1);
+    const earlyMargin = Math.max(Math.min(targetMargin, 0.25), targetMargin * 0.65);
     let effectiveMargin = earlyMargin + (targetMargin - earlyMargin) * maturity;
 
-    if (stats12h.status === 'TIGHTENING') effectiveMargin = Math.max(effectiveMargin, 0.52);
+    if (stats12h.status === 'TIGHTENING') effectiveMargin = Math.max(effectiveMargin, Math.min(0.85, targetMargin + 0.12));
     if (stats12h.status === 'EMERGENCY_LOCKDOWN') effectiveMargin = 1.0;
 
     const avgWinMult = winDigits.reduce((s, c) => s + c.payout / stake, 0) / Math.max(1, winDigits.length);
     const baseWinProb = clamp((1 - effectiveMargin) / Math.max(1.1, avgWinMult), 0.03, naturalWinProb);
     let winProb = baseWinProb;
 
-    // Session RTP feedback loop (purely probabilistic, never guarantees a win)
+    // Session RTP feedback loop (purely probabilistic, converges cleanly toward effectiveMargin)
     if (session.roundsPlayed >= 2 && session.totalStaked > 0) {
       const actualRtp = session.totalWon / session.totalStaked;
       const targetRtp = 1 - effectiveMargin;
       const rtpDiff = actualRtp - targetRtp;
-      if (rtpDiff > 0.06) {
+      if (rtpDiff > 0.04) {
         // Player is running ahead -> compress win probability so house reclaims edge
-        winProb *= clamp(1 - rtpDiff * 1.4, 0.10, 0.80);
-      } else if (rtpDiff < -0.12 && !isStakeSpike && !isMartingaleDoubling) {
-        // Gentle probabilistic bump when deeply behind target RTP (strictly capped below break-even)
-        const maxProbCap = Math.min(naturalWinProb, 0.45);
-        winProb = Math.min(maxProbCap, winProb + Math.min(0.14, -rtpDiff * 0.35));
+        winProb *= clamp(1 - rtpDiff * 1.6, 0.08, 0.78);
+      } else if (rtpDiff < -0.10 && !isStakeSpike && !isMartingaleDoubling && !playerInNetProfit) {
+        // Gentle probabilistic bump when deeply behind target RTP (bounded relative to target winProb)
+        const maxProbCap = Math.min(naturalWinProb, Math.max(0.18, baseWinProb * 1.35));
+        winProb = Math.min(maxProbCap, winProb + Math.min(0.08, -rtpDiff * 0.25));
       }
     }
 
-    // Soft probabilistic smoothing after consecutive losses (NO hard cap / NEVER 1.0)
-    if (!isStakeSpike && !isMartingaleDoubling && !playerInNetProfit && session.consecutiveLosses >= 3) {
-      const softNudge = Math.min(0.14, (session.consecutiveLosses - 2) * 0.035);
-      const maxProbCap = naturalWinProb >= 0.4 ? 0.46 : naturalWinProb >= 0.2 ? 0.24 : 0.12;
+    // Soft probabilistic smoothing after extended losing streaks (keeps gameplay engaging without breaking edge)
+    if (!isStakeSpike && !isMartingaleDoubling && !playerInNetProfit && session.consecutiveLosses >= 5) {
+      const softNudge = Math.min(0.12, (session.consecutiveLosses - 4) * 0.03);
+      const streakCap = targetMargin >= 0.50 ? 0.34 : 0.44;
+      const maxProbCap = Math.min(naturalWinProb, naturalWinProb >= 0.4 ? streakCap : naturalWinProb >= 0.2 ? 0.22 : 0.12);
       winProb = Math.min(maxProbCap, winProb + softNudge);
     }
 
-    // Cool down winning streaks and prevent sustained net-positive sessions
-    if (session.consecutiveWins === 2) winProb *= 0.45;
-    else if (session.consecutiveWins >= 3) winProb *= 0.12;
+    // Cool down winning streaks and prevent hit-and-run net-positive exits
+    if (session.consecutiveWins === 2) winProb *= 0.40;
+    else if (session.consecutiveWins >= 3) winProb *= 0.10;
 
-    if (playerInNetProfit && session.roundsPlayed >= 3) {
-      winProb *= 0.35;
+    if (playerInNetProfit) {
+      winProb *= session.roundsPlayed <= 2 ? 0.22 : 0.30;
     }
 
     if (isStakeSpike || isMartingaleDoubling) {
-      winProb = Math.min(winProb, baseWinProb * 0.5);
+      winProb = Math.min(winProb, baseWinProb * 0.40);
     }
 
     if (stats12h.status === 'EMERGENCY_LOCKDOWN') {
       winProb = 0;
     }
 
-    // Enforce solvency + guarantee the player stays net negative after the short early-session window
-    const spikeMaxDeficit = playerNetContributed * 0.45 + settings.heavyBetThreshold * 0.25;
-    const minHouseRetentionRatio = session.roundsPlayed >= 5 ? Math.max(0.12, effectiveMargin * 0.45) : 0;
+    // Enforce solvency + smooth retention floor so early winners cannot farm and exit net-positive
+    const round0Cap = Math.min(maxRoundDeficit, Math.max(120, settings.heavyBetThreshold * 0.35));
+    const effectiveDeficitCap = session.roundsPlayed === 0 ? round0Cap : maxRoundDeficit;
+    const spikeMaxDeficit = playerNetContributed * 0.40 + settings.heavyBetThreshold * 0.20;
+    const retentionRamp = session.roundsPlayed >= 2 ? clamp((session.roundsPlayed - 1) / 4, 0.25, 1) : 0;
+    const minHouseRetentionRatio = retentionRamp * Math.max(0.18, effectiveMargin * 0.55);
 
     const affordableWinDigits = winDigits.filter((c) => {
       const deficit = Math.max(0, -c.profit);
-      if (deficit > maxRoundDeficit) return false;
-      if (isStakeSpike && deficit > spikeMaxDeficit) return false;
-      // After initial warm-up rounds, never let a payout push the player into net lifetime profit
-      if (session.roundsPlayed >= 5) {
+      if (deficit > effectiveDeficitCap) return false;
+      if ((isStakeSpike || isMartingaleDoubling) && deficit > spikeMaxDeficit) return false;
+      if (session.roundsPlayed >= 2) {
         const projectedStaked = session.totalStaked + stake;
         const projectedWon = session.totalWon + c.payout;
         if (projectedWon > projectedStaked * (1 - minHouseRetentionRatio)) return false;
@@ -647,7 +650,14 @@ export function resolveRiskOptimizedDigit(
         : `probabilistic variance (${Math.round(winProb * 100)}% chance)`;
       reason = `Single-player ${tag} -> digit #${chosen.digit} (paid ৳${chosen.payout.toFixed(0)})`;
     } else if (loseDigits.length > 0) {
-      chosen = pickNaturalVariant(loseDigits);
+      // For multi-pick bets (e.g. BIG + GREEN), prefer full-retention losing digits over 97%-refund digits
+      // so partial refunds don't bleed margin or inflate totalWon and lock out genuine wins.
+      const strongLoseDigits = loseDigits.filter((c) => c.marginPercent >= effectiveMargin * 100);
+      const playerBehindTarget =
+        session.totalStaked > 0 && session.totalWon / session.totalStaked < 1 - effectiveMargin - 0.08;
+      const losePool =
+        strongLoseDigits.length > 0 && (!playerBehindTarget || rngTie >= 0.20) ? strongLoseDigits : loseDigits;
+      chosen = pickNaturalVariant(losePool);
       const tag = affordableWinDigits.length === 0 && winDigits.length > 0
         ? 'house edge & capital lock'
         : `house edge pacing (target ${Math.round(effectiveMargin * 100)}%)`;
@@ -667,18 +677,27 @@ export function resolveRiskOptimizedDigit(
     };
   }
 
-  // STEP 6: MULTIPLAYER BOARD (Probabilistic Variance + House Edge Retention, NO Max-Loss Cap)
+  // STEP 6: MULTIPLAYER BOARD (Normalized Per-Player Pacing + Dynamic Margin Catch-Up)
   const targetIdeal = settings.targetHouseMarginPercent;
-  const allowFriendlyVariance = stats12h.status === 'HEALTHY' && rng01 < 0.28;
+  const actual12hMargin = stats12h.windowVolume > 0 ? stats12h.houseWinRate : targetIdeal;
+  const marginDeficit = targetIdeal - actual12hMargin;
+  const allowFriendlyVariance =
+    stats12h.status === 'HEALTHY' &&
+    stats12h.windowHouseProfit > 0 &&
+    marginDeficit <= 2 &&
+    rng01 < 0.20;
 
   let roundTargetMargin = targetIdeal;
   if (stats12h.status === 'EMERGENCY_LOCKDOWN') {
-    roundTargetMargin = Math.max(65, settings.maxHouseMarginPercent);
-  } else if (stats12h.status === 'TIGHTENING') {
-    roundTargetMargin = Math.max(52, targetIdeal + 10);
+    roundTargetMargin = Math.max(75, settings.maxHouseMarginPercent);
+  } else if (stats12h.status === 'TIGHTENING' || marginDeficit > 4) {
+    // When cumulative board margin trails target (e.g. balanced multiplayer pools), maximize safe retention
+    roundTargetMargin = Math.min(95, Math.max(targetIdeal + 15, settings.maxHouseMarginPercent));
   } else if (allowFriendlyVariance) {
-    roundTargetMargin = Math.max(5, targetIdeal - 18);
+    roundTargetMargin = Math.max(15, targetIdeal - 15);
   }
+
+  const hasNonNegativeCandidate = candidates.some((c) => c.profit >= 0);
 
   const scoreCandidate = (c: DigitCandidate) => {
     const deficit = Math.max(0, -c.profit);
@@ -686,51 +705,59 @@ export function resolveRiskOptimizedDigit(
       return -10000 - deficit;
     }
 
+    // Never allow a negative-margin round when a non-negative digit exists unless house is ahead & variance rolled
+    if (c.profit < 0 && hasNonNegativeCandidate && (!allowFriendlyVariance || marginDeficit > 2 || stats12h.status !== 'HEALTHY')) {
+      return -5000 - deficit;
+    }
+
     let score = 0;
     if (c.profit >= 0) {
       score += 100 - Math.abs(c.marginPercent - roundTargetMargin) * 1.5;
     } else {
-      score += 45 - Math.abs(c.marginPercent - roundTargetMargin) * 0.7 - (deficit / Math.max(1, pool)) * 55;
+      score += 35 - Math.abs(c.marginPercent - roundTargetMargin) * 0.7 - (deficit / Math.max(1, pool)) * 65;
     }
 
-    // Probabilistic per-player pacing (no forced rescue, strong net-profit clawback)
+    // Normalized per-player pacing so large boards don't drown out the house margin objective
+    let pacingSum = 0;
     for (const [uid, prof] of profiles) {
       const won = c.userPayouts.get(uid) || 0;
       const netWon = won > prof.stake;
       const s = prof.session;
+      const stakeWeight = prof.stake / Math.max(1, pool);
 
       if (netWon) {
-        if (prof.playerInNetProfit && s.roundsPlayed >= 3) {
-          score -= 130;
+        if (prof.playerInNetProfit && s.roundsPlayed >= 2) {
+          pacingSum -= 60 * Math.max(1 / distinctPlayers, stakeWeight * 2.5);
         } else if (s.consecutiveLosses >= 3 && !prof.isStakeSpike && !prof.isMartingaleDoubling) {
-          score += Math.min(45, (s.consecutiveLosses - 2) * 14);
+          pacingSum += Math.min(25, (s.consecutiveLosses - 2) * 8) / distinctPlayers;
         }
 
         const recentWins = s.recentOutcomes.reduce((a, b) => a + b, 0);
         if (s.roundsPlayed < warmupRounds && recentWins < 2 && !prof.playerInNetProfit) {
-          score += 20;
+          pacingSum += 10 / distinctPlayers;
         }
 
         if (s.consecutiveWins >= 2) {
-          score -= 45 * (s.consecutiveWins - 1);
+          pacingSum -= (25 * (s.consecutiveWins - 1)) / distinctPlayers;
         }
 
         if (prof.isStakeSpike || prof.isMartingaleDoubling) {
-          score -= 180 * (won / Math.max(1, pool));
+          pacingSum -= 140 * (won / Math.max(1, pool));
         }
 
         if (settings.favorSmallPlayers && !prof.isHeavy && !prof.playerInNetProfit) {
-          score += 15;
+          pacingSum += 8 / distinctPlayers;
         }
-        if (prof.isHeavy && stats12h.status !== 'HEALTHY') {
-          score -= 200;
+        if (prof.isHeavy && (stats12h.status !== 'HEALTHY' || marginDeficit > 4)) {
+          pacingSum -= 120 * stakeWeight;
         }
       }
     }
+    score += clamp(pacingSum, -45, 20);
 
     // Natural digit variation so equal-value digits don't repeat robotically
-    if (c.digit === naturalDigit) score += 6;
-    score += seededFloat(`d:${baseSeed}:${c.digit}`) * 5;
+    if (c.digit === naturalDigit) score += 3;
+    score += seededFloat(`d:${baseSeed}:${c.digit}`) * 3;
 
     return score;
   };

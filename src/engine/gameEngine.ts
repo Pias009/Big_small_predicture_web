@@ -248,7 +248,7 @@ export class GameEngine {
       projectedAdminProfitIfBig: Number((currentPool - liabilityBig).toFixed(2)),
       projectedAdminProfitIfSmall: Number((currentPool - liabilitySmall).toFixed(2)),
       autoSelectedWinner: liabilityBig <= liabilitySmall ? 'BIG' : 'SMALL',
-      override: overrideChoice || overrideDigit !== null ? { choice: overrideChoice, digit: overrideDigit } : null,
+      override: overrideChoice || (overrideDigit !== null && overrideDigit !== undefined) ? { choice: overrideChoice, digit: overrideDigit } : null,
       algoSuggestion: {
         choice: algoWinner,
         digit: riskResult.digit,
@@ -589,7 +589,13 @@ export class GameEngine {
     this.emit('SETTINGS_UPDATED', this.settings);
   }
 
-  forceOutcome(payload: { intervalSeconds: IntervalSeconds; choice?: Choice | null; digit?: number | null; clear?: boolean }) {
+  forceOutcome(payload: {
+    intervalSeconds: IntervalSeconds;
+    choice?: Choice | 'GREEN' | 'RED' | 'VIOLET' | null;
+    digit?: number | null;
+    color?: 'GREEN' | 'RED' | 'VIOLET' | null;
+    clear?: boolean;
+  }) {
     const interval = payload.intervalSeconds;
     if (!this.settings.manualOverrideDigit) {
       this.settings.manualOverrideDigit = { 30: null, 60: null, 180: null, 300: null };
@@ -597,9 +603,13 @@ export class GameEngine {
     if (payload.clear) {
       this.settings.manualOverrideChoice[interval] = null;
       this.settings.manualOverrideDigit[interval] = null;
+    } else if (typeof payload.digit === 'number' && payload.digit >= 0 && payload.digit <= 9) {
+      this.settings.manualOverrideDigit[interval] = payload.digit;
+      this.settings.manualOverrideChoice[interval] = payload.choice ?? (payload.digit >= 5 ? 'BIG' : 'SMALL');
     } else {
-      if (payload.digit !== undefined) this.settings.manualOverrideDigit[interval] = payload.digit;
-      if (payload.choice !== undefined) this.settings.manualOverrideChoice[interval] = payload.choice;
+      // Clear any previously forced digit when switching to a side/color override
+      this.settings.manualOverrideDigit[interval] = null;
+      this.settings.manualOverrideChoice[interval] = payload.choice ?? payload.color ?? null;
     }
     this.broadcastAdminFeed(interval);
     this.emit('SETTINGS_UPDATED', this.settings);

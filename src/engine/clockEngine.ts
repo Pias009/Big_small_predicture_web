@@ -100,7 +100,7 @@ export class ClockEngine {
       this.active[interval] = this.openRound(interval, this.currentStart(interval));
     });
     this.reconcileBets();
-    this.timer = setInterval(() => this.tick(), 250);
+    this.timer = setInterval(() => this.tick(), 100);
   }
 
   stop() {
@@ -170,17 +170,17 @@ export class ClockEngine {
     }
   }
 
-  /** The shared result for a finished period; retries briefly, then falls back locally. */
+  /** The shared result for a finished period; retries rapidly at round boundary with zero stall. */
   private async resultFor(interval: IntervalSeconds, startMs: number): Promise<number> {
     if (this.shared) {
-      for (let attempt = 0; attempt < 6; attempt++) {
+      for (let attempt = 0; attempt < 15; attempt++) {
         const data = await fetchDraws(interval, 3);
         const hit = data?.results.find((r) => r.startMs === startMs);
         if (hit) {
           this.offset = data!.offset;
           return hit.digit;
         }
-        await sleep(600);
+        await sleep(60);
       }
     }
     return localDigit(interval, startMs);

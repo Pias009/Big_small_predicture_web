@@ -26,7 +26,7 @@ import { FIXED_ODDS, payoutMultiplier, periodOf, pickLabel, getBetCategory, MAX_
 import { getAccount, getAccountReferral, getSession, logout, maskedContact, updateAccountReferral, type Session } from './auth/auth';
 import { pendingRef, referralApi, ReferralError, type ReferralProfile } from './referral/client';
 import { depositApi, type MyDeposits } from './deposit/client';
-import { onRequestChange } from './deposit/bus';
+import { broadcastLiveChange, onLiveChange, onRequestChange } from './deposit/bus';
 import { accountApi, ApiError, type UserStatus } from './account/client';
 import { WithdrawSheet } from './ui/WithdrawSheet';
 import { soundEffects } from './utils/audio';
@@ -53,8 +53,8 @@ const NOTICE =
 type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'invite' | 'admin';
 const PROTECTED: Route[] = ['wingo', 'account', 'invite'];
 
-/** How often the live table is refreshed when the game runs without a socket server. */
-const LIVE_POLL_MS = 2500;
+/** Fallback poll interval when the game runs without an active Socket.IO push channel. */
+const LIVE_POLL_MS = 1000;
 
 const CONFETTI_COLORS = ['#ff4d4f', '#ffc53d', '#52c41a', '#40a9ff', '#9254de', '#ff85c0', '#ff7a45'];
 
@@ -278,7 +278,10 @@ export default function App() {
         setCurrentUser((u) => (u ? { ...u, balance: d.updatedBalance } : u));
         notify('success', `Bet placed: ${money(d.bet.amount)} on ${pickLabel(d.bet.choice)}`);
         // Clock mode registered the bet with the live table first; show it there now
-        if (clockModeRef.current) pollNow.current();
+        if (clockModeRef.current) {
+          broadcastLiveChange({ action: 'bet', interval: intervalRef.current });
+          pollNow.current();
+        }
       });
 
       socket.on('BET_ERROR', (d: { message: string }) => {
@@ -288,8 +291,11 @@ export default function App() {
       });
 
       socket.on('ROUND_RESULT', (res: RoundResultPayload) => {
-        // Winnings are paid on the server; pick up the settled balance
-        if (res.userOutcomes && sessionRef.current && res.userOutcomes[sessionRef.current.userId]) setTimeout(() => syncWalletRef.current(), 1200);
+        // Winnings are already settled on the server before draw returns -> sync immediately
+        if (res.userOutcomes && sessionRef.current && res.userOutcomes[sessionRef.current.userId]) {
+          syncWalletRef.current();
+          if (clockModeRef.current) pollNow.current();
+        }
         const settled = roundsRef.current[res.intervalSeconds];
         const record: Round = {
           ...(settled && settled.id === res.roundId ? settled : ({} as Round)),
@@ -406,11 +412,15 @@ export default function App() {
     run();
     const onVisible = () => document.visibilityState === 'visible' && run();
     document.addEventListener('visibilitychange', onVisible);
+    const stopLiveBus = onLiveChange(() => {
+      if (document.visibilityState === 'visible') run();
+    });
     return () => {
       stopped = true;
       clearTimeout(timer);
       pollNow.current = () => {};
       document.removeEventListener('visibilitychange', onVisible);
+      stopLiveBus();
     };
   }, [clockMode, watching, route, activeInterval]);
 
@@ -777,6 +787,18 @@ export default function App() {
       clear?: boolean;
     }) => {
       if (clockMode) {
+        const optimisticOverride = payload.clear
+          ? null
+          : {
+              choice: payload.choice ?? null,
+              digit: typeof payload.digit === 'number' ? payload.digit : null,
+              color: payload.color ?? null,
+            };
+        setLiveAdmin((prev) =>
+          prev && prev.board.interval === payload.intervalSeconds
+            ? { ...prev, override: optimisticOverride }
+            : prev
+        );
         try {
           await liveApi.override(
             {
@@ -788,9 +810,11 @@ export default function App() {
             },
             storedAdminKey()
           );
+          broadcastLiveChange({ action: 'override', interval: payload.intervalSeconds });
           pollNow.current();
         } catch (err) {
           console.error('Failed to set override in clock mode:', err);
+          pollNow.current();
         }
       } else {
         socketRef.current?.emit('ADMIN_FORCE_OUTCOME', payload);
@@ -798,11 +822,11 @@ export default function App() {
           ...s,
           manualOverrideChoice: {
             ...s.manualOverrideChoice,
-            [payload.intervalSeconds]: payload.clear ? null : (payload.choice ?? null),
+            [payload.intervalSeconds]: payload.clear ? null : (payload.choice ?? payload.color ?? null),
           },
           manualOverrideDigit: {
             ...(s.manualOverrideDigit || { 30: null, 60: null, 180: null, 300: null }),
-            [payload.intervalSeconds]: payload.clear ? null : (payload.digit ?? null),
+            [payload.intervalSeconds]: payload.clear ? null : (typeof payload.digit === 'number' ? payload.digit : null),
           },
         }));
       }
@@ -839,21 +863,47 @@ export default function App() {
                 activeOverride={activeOverride}
                 onUpdateSettings={async (s) => {
                   if (clockMode) {
+                    if (s.houseRisk) {
+                      setLiveAdmin((a) => (a ? { ...a, houseRisk: { ...a.houseRisk, ...s.houseRisk } as any } : a));
+                      setSettings((prev) => ({ ...prev, houseRisk: { ...prev.houseRisk, ...s.houseRisk } as any }));
+                    }
                     try {
                       await liveApi.settings({ ...s, interval: activeInterval }, storedAdminKey());
-                      if (s.houseRisk) {
-                        setLiveAdmin((a) => (a ? { ...a, houseRisk: { ...a.houseRisk, ...s.houseRisk } as any } : a));
-                        setSettings((prev) => ({ ...prev, houseRisk: { ...prev.houseRisk, ...s.houseRisk } as any }));
-                      }
+                      broadcastLiveChange({ action: 'settings', interval: activeInterval });
                       pollNow.current();
                     } catch (err) {
                       console.error('Failed to update settings in clock mode:', err);
+                      pollNow.current();
                     }
                   } else {
                     socketRef.current?.emit('ADMIN_UPDATE_SETTINGS', { ...s, activeInterval });
                   }
                 }}
-                onTogglePause={() => socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval })}
+                onTogglePause={async () => {
+                  if (clockMode) {
+                    const nextPaused = !liveAdmin?.settings?.paused?.[activeInterval];
+                    setLiveAdmin((a) =>
+                      a
+                        ? {
+                            ...a,
+                            settings: { ...a.settings, paused: { ...a.settings.paused, [activeInterval]: nextPaused } },
+                            board: { ...a.board, table: a.board.table ? { ...a.board.table, paused: nextPaused } : { paused: nextPaused, maxStake: null } },
+                          }
+                        : a
+                    );
+                    try {
+                      const next = await liveApi.settings({ interval: activeInterval, paused: nextPaused }, storedAdminKey());
+                      setLiveAdmin((a) => (a ? { ...a, settings: next } : a));
+                      broadcastLiveChange({ action: 'settings', interval: activeInterval });
+                      pollNow.current();
+                    } catch (err) {
+                      console.error('Failed to toggle pause in clock mode:', err);
+                      pollNow.current();
+                    }
+                  } else {
+                    socketRef.current?.emit('ADMIN_TOGGLE_PAUSE', { intervalSeconds: activeInterval });
+                  }
+                }}
                 onForceOutcome={handleForceOutcome}
                 sharedTable={
                   clockMode
@@ -861,12 +911,30 @@ export default function App() {
                         settings: liveAdmin?.settings ?? null,
                         storageProblem: liveAdmin?.storageProblem ?? null,
                         onUpdate: async (patch) => {
+                          setLiveAdmin((a) => {
+                            if (!a) return a;
+                            const nextPaused =
+                              typeof patch.paused === 'boolean' && patch.interval
+                                ? { ...a.settings.paused, [patch.interval]: patch.paused }
+                                : a.settings.paused;
+                            return {
+                              ...a,
+                              settings: {
+                                ...a.settings,
+                                paused: nextPaused,
+                                maxStake: 'maxStake' in patch ? (patch.maxStake ?? null) : a.settings.maxStake,
+                                payoutCap: 'payoutCap' in patch ? (patch.payoutCap ?? null) : a.settings.payoutCap,
+                              },
+                            };
+                          });
                           try {
                             const next = await liveApi.settings(patch, storedAdminKey());
                             setLiveAdmin((a) => (a ? { ...a, settings: next } : a));
+                            broadcastLiveChange({ action: 'settings', interval: patch.interval ?? activeInterval });
                             pollNow.current();
                             return null;
                           } catch (err) {
+                            pollNow.current();
                             return err instanceof Error ? err.message : 'Could not save';
                           }
                         },

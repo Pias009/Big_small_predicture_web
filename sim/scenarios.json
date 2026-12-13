@@ -6,7 +6,19 @@
   "interval": 30,
   "repeat": 5,
   "minBet": 10,
+  "useRiskEngine": true,
+  "targetHouseMarginPercent": 60,
   "scenarios": [
+    {
+      "name": "solo-60",
+      "players": 1,
+      "rounds": 60,
+      "balance": { "min": 5000, "max": 5000 },
+      "bet": { "min": 50, "max": 200 },
+      "betChance": 1.0,
+      "picks": { "BIG": 30, "SMALL": 30, "GREEN": 12, "RED": 12, "VIOLET": 6, "NUMBER": 10 },
+      "strategies": { "flat": 80, "percent": 10, "martingale": 10 }
+    },
     {
       "name": "board-10",
       "players": 10,

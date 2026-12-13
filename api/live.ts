@@ -33,12 +33,32 @@ import {
   type Rolling12hStats,
 } from '../src/engine/houseRiskEngine.js';
 
+/** Instant in-process event bus so Node/Socket.IO broadcasts live changes with zero polling delay. */
+export interface LiveEvent {
+  action: 'bet' | 'override' | 'settings' | 'settled';
+  interval: number;
+  roundId?: string;
+  at: number;
+}
+const liveListeners = new Set<(event: LiveEvent) => void>();
+export const onLiveEvent = (fn: (event: LiveEvent) => void): (() => void) => {
+  liveListeners.add(fn);
+  return () => liveListeners.delete(fn);
+};
+const emitLiveEvent = (event: Omit<LiveEvent, 'at'>) => {
+  const payload: LiveEvent = { ...event, at: Date.now() };
+  liveListeners.forEach((fn) => {
+    try {
+      fn(payload);
+    } catch {}
+  });
+};
+
 const INTERVALS = [30, 60, 180, 300] as const;
 type Interval = (typeof INTERVALS)[number];
 /** The app locks betting 5s before the draw; allow 2s for clock skew and the request itself. */
 const ACCEPT_UNTIL_SECONDS = 3;
 const ONLINE_WINDOW_MS = 30_000;
-const BOARD_CACHE_SECONDS = 2;
 /** Bets are kept long enough to pay a winner who comes back days later; settled markers outlive them. */
 const BETS_TTL_SECONDS = 7 * 86_400;
 const SETTLED_TTL_SECONDS = 30 * 86_400;
@@ -165,8 +185,14 @@ export const resolveRoundDigit = async (
   if (overrideRaw) {
     try {
       const o = JSON.parse(overrideRaw);
+      const roundEndMs = startMs + interval * 1000;
+      const appliesToThisRound =
+        (!o.targetRoundId || o.targetRoundId === roundId) &&
+        (!o.setAt || Number(o.setAt) <= roundEndMs);
       let forcedDigit: number | null = null;
-      if (typeof o.digit === 'number' && o.digit >= 0 && o.digit <= 9) {
+      if (!appliesToThisRound) {
+        // Override belongs to a newer round; never let an old unsettled round consume it
+      } else if (typeof o.digit === 'number' && o.digit >= 0 && o.digit <= 9) {
         forcedDigit = o.digit;
       } else if (o.choice === 'BIG') {
         const bigDigits = [5, 6, 7, 8, 9];
@@ -333,6 +359,7 @@ const settle = async (
   ]);
   await kv.lpush(K.audit(interval), JSON.stringify(row));
   await kv.ltrim(K.audit(interval), 0, 19);
+  emitLiveEvent({ action: 'settled', interval, roundId });
 };
 
 /** Settle one finished round from its id (`<interval>-<startMs>`); a no-op if it already was. */
@@ -365,8 +392,6 @@ export const settleOpenRounds = async (kv: KV, userId: string) => {
 
 const buildBoard = async (kv: KV, interval: Interval): Promise<LiveBoard> => {
   const p = period(interval);
-  const cached = await kv.get(K.board(p.id));
-  if (cached) return JSON.parse(cached);
 
   await kv.zremrangebyscore(K.online, 0, Date.now() - ONLINE_WINDOW_MS);
   const [current, previous, online, settings] = await Promise.all([
@@ -397,7 +422,6 @@ const buildBoard = async (kv: KV, interval: Interval): Promise<LiveBoard> => {
         }
       : null,
   };
-  await kv.set(K.board(p.id), JSON.stringify(board), BOARD_CACHE_SECONDS);
   return board;
 };
 
@@ -468,6 +492,7 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
   ]);
   // Pay this player's earlier rounds now rather than on the next poll
   await settleOpenRounds(kv, userId);
+  emitLiveEvent({ action: 'bet', interval, roundId: p.id });
   return ok({ accepted: true, balance: await balanceOf(kv, userId) });
 };
 
@@ -567,8 +592,10 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
 const updateOverride = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
   const interval = parseInterval(input.interval);
   if (!interval) return fail(400, 'interval must be 30, 60, 180 or 300');
+  const p = period(interval);
   if (input.clear) {
-    await kv.del(K.override(interval));
+    await Promise.all([kv.del(K.override(interval)), kv.del(K.board(p.id))]);
+    emitLiveEvent({ action: 'override', interval, roundId: p.id });
     return ok({ cleared: true, interval });
   }
   const choice =
@@ -585,11 +612,13 @@ const updateOverride = async (kv: KV, input: Record<string, unknown>): Promise<R
       : (choice === 'GREEN' || choice === 'RED' || choice === 'VIOLET' ? choice : null);
   const digit = typeof input.digit === 'number' && input.digit >= 0 && input.digit <= 9 ? input.digit : null;
   if (!choice && !color && digit === null) {
-    await kv.del(K.override(interval));
+    await Promise.all([kv.del(K.override(interval)), kv.del(K.board(p.id))]);
+    emitLiveEvent({ action: 'override', interval, roundId: p.id });
     return ok({ cleared: true, interval });
   }
-  const payload = { choice, color, digit, setAt: Date.now() };
-  await kv.set(K.override(interval), JSON.stringify(payload), 3600);
+  const payload = { choice, color, digit, setAt: Date.now(), targetRoundId: p.id };
+  await Promise.all([kv.set(K.override(interval), JSON.stringify(payload), 3600), kv.del(K.board(p.id))]);
+  emitLiveEvent({ action: 'override', interval, roundId: p.id });
   return ok({ success: true, interval, override: payload });
 };
 
@@ -626,8 +655,9 @@ const updateSettings = async (kv: KV, input: Record<string, unknown>): Promise<R
     await kv.set(K.riskSettings, JSON.stringify(updatedRisk));
   }
   await kv.set(K.settings, JSON.stringify(settings));
-  // Boards cache the table state; drop them so players see the change on their next poll
+  // Drop any cached board snapshots and notify all live listeners immediately
   await Promise.all(INTERVALS.map((i) => kv.del(K.board(period(i).id))));
+  emitLiveEvent({ action: 'settings', interval: interval ?? 30 });
   return ok(settings);
 };
 

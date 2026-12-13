@@ -10,7 +10,7 @@ import type { BetPick, Choice, IntervalSeconds } from './src/types/game.ts';
 import { GameEngine } from './src/engine/gameEngine.ts';
 import { drawDigit, drawResults, drawSecret, parseDrawQuery } from './api/draw.ts';
 import { handleReferral } from './api/referral.ts';
-import { handleLive } from './api/live.ts';
+import { handleLive, onLiveEvent } from './api/live.ts';
 import { handleDeposit, onDepositEvent } from './api/deposit.ts';
 import { handleUsers } from './api/users.ts';
 import { metaFrom, type ClientMeta } from './api/_store.ts';
@@ -36,6 +36,11 @@ registerGatewaySocketServer(io);
 // Broadcast instant deposit and withdrawal updates to all connected admin and player sockets
 onDepositEvent((event) => {
   io.emit('REQUESTS_UPDATED', event);
+});
+
+// Broadcast instant live table, override, bet, and settings updates to all connected clients
+onLiveEvent((event) => {
+  io.emit('LIVE_UPDATED', event);
 });
 
 app.use(express.json());
@@ -133,7 +138,7 @@ io.on('connection', (socket) => {
 
   socket.on(
     'ADMIN_FORCE_OUTCOME',
-    (payload: { intervalSeconds: IntervalSeconds; choice?: Choice | null; digit?: number | null; clear?: boolean }) => {
+    (payload: { intervalSeconds: IntervalSeconds; choice?: Choice | 'GREEN' | 'RED' | 'VIOLET' | null; digit?: number | null; color?: 'GREEN' | 'RED' | 'VIOLET' | null; clear?: boolean }) => {
       engine.forceOutcome(payload);
     }
   );

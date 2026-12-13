@@ -14,15 +14,26 @@ export interface RequestEvent {
   timestamp?: number;
 }
 
+export interface LiveBusEvent {
+  action: 'bet' | 'override' | 'settings' | 'settled';
+  interval: number;
+  roundId?: string;
+  at?: number;
+}
+
 const CHANNEL_NAME = 'apex_deposit_requests_bus';
 const STORAGE_KEY = 'apex_deposit_event_tick';
+const LIVE_CHANNEL_NAME = 'apex_live_table_bus';
+const LIVE_STORAGE_KEY = 'apex_live_event_tick';
 
 import { io, Socket } from 'socket.io-client';
 
 let channel: BroadcastChannel | null = null;
+let liveChannel: BroadcastChannel | null = null;
 try {
   if (typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel(CHANNEL_NAME);
+    liveChannel = new BroadcastChannel(LIVE_CHANNEL_NAME);
   }
 } catch {
   // ignored
@@ -41,6 +52,11 @@ if (typeof window !== 'undefined') {
     notifySocket.on('REQUESTS_UPDATED', (payload: RequestEvent) => {
       if (payload && payload.action) {
         broadcastRequestChange(payload);
+      }
+    });
+    notifySocket.on('LIVE_UPDATED', (payload: LiveBusEvent) => {
+      if (payload && payload.action) {
+        broadcastLiveChange(payload);
       }
     });
   } catch {
@@ -97,5 +113,47 @@ export const onRequestChange = (handler: (event: RequestEvent) => void): (() => 
     channel?.removeEventListener('message', onChannelMsg);
     window.removeEventListener('storage', onStorage);
     window.removeEventListener('apex_request_change', onLocal);
+  };
+};
+
+/** Broadcast an instant live table / override / settings update across all tabs. */
+export const broadcastLiveChange = (event: LiveBusEvent) => {
+  const payload: LiveBusEvent = { ...event, at: Date.now() };
+  try {
+    liveChannel?.postMessage(payload);
+  } catch {}
+  try {
+    localStorage.setItem(LIVE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {}
+  try {
+    window.dispatchEvent(new CustomEvent('apex_live_change', { detail: payload }));
+  } catch {}
+};
+
+/** Listen for instant live table / override / settings updates from any tab or server socket. */
+export const onLiveChange = (handler: (event: LiveBusEvent) => void): (() => void) => {
+  const onChannelMsg = (e: MessageEvent<LiveBusEvent>) => {
+    if (e.data) handler(e.data);
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === LIVE_STORAGE_KEY && e.newValue) {
+      try {
+        handler(JSON.parse(e.newValue) as LiveBusEvent);
+      } catch {}
+    }
+  };
+  const onLocal = (e: Event) => {
+    const detail = (e as CustomEvent<LiveBusEvent>).detail;
+    if (detail) handler(detail);
+  };
+
+  liveChannel?.addEventListener('message', onChannelMsg);
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('apex_live_change', onLocal);
+
+  return () => {
+    liveChannel?.removeEventListener('message', onChannelMsg);
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('apex_live_change', onLocal);
   };
 };
