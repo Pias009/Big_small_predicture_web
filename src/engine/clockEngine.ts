@@ -317,6 +317,20 @@ export class ClockEngine {
     return user;
   }
 
+  /** Take back a bet shown before the server answered, when the server refused it. */
+  dropBet(betId: string): User | null {
+    const bet = this.bets.find((b) => b.id === betId);
+    if (!bet) return null;
+    this.bets = this.bets.filter((b) => b.id !== betId);
+    const user = this.users.get(bet.user_id);
+    if (user && bet.status === 'pending') {
+      user.balance = Number((user.balance + bet.amount).toFixed(2));
+      this.emit('USER_UPDATED', user);
+    }
+    this.onBetsChanged(this.bets);
+    return user ?? null;
+  }
+
   /** The running round with this id, or one that already finished on this device. */
   private findRound(interval: IntervalSeconds, id: string): Round | null {
     const active = this.active[interval];

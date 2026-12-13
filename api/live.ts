@@ -439,19 +439,23 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
   if (!interval || !/^[\w-]{6,64}$/.test(id) || !/^[\w-]{4,64}$/.test(userId) || !name) return fail(400, 'Missing bet details');
   if (!PICK.test(choice)) return fail(400, 'Unknown pick');
   if (!(amount > 0 && amount <= 1_000_000_000)) return fail(400, 'Invalid amount');
-  if (!(await authUser(kv, userId, input.secret))) return fail(403, 'Please log in again');
-
   const now = Date.now();
   const p = period(interval, now);
   if (input.roundId !== p.id) return fail(409, 'That period has ended');
   if (p.end - now <= ACCEPT_UNTIL_SECONDS * 1000) return fail(409, 'Betting is closed for this period');
 
-  const profile = await getProfile(kv, userId);
+  // Independent reads, fetched together so a bet placed just before the lock still gets in
+  const [authed, profile, settings, placedRaw] = await Promise.all([
+    authUser(kv, userId, input.secret),
+    getProfile(kv, userId),
+    readSettings(kv),
+    kv.lrange(K.bets(p.id)),
+  ]);
+  if (!authed) return fail(403, 'Please log in again');
   if (profile?.status === 'blocked') return fail(403, 'Your account is suspended. Please contact customer service.');
-  const settings = await readSettings(kv);
   if (settings.paused[interval]) return fail(409, 'Betting on this table is paused. Please try again later.');
   if (settings.maxStake && amount > settings.maxStake) return fail(409, `The maximum bet is ৳${settings.maxStake.toLocaleString()}`);
-  const placed = parseBets(await kv.lrange(K.bets(p.id)));
+  const placed = parseBets(placedRaw);
 
   // Anti-Hedging: Restrict each player to a maximum of 2 categories per round (Size, Color, Number)
   const userRoundBets = placed.filter((b) => b.userId === userId);
@@ -476,11 +480,10 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
   }
 
   const bet: StoredBet = { id, userId, name, choice: choice as StoredBet['choice'], amount, at: now };
-  await kv.rpush(K.bets(p.id), JSON.stringify(bet));
-  await kv.expire(K.bets(p.id), BETS_TTL_SECONDS);
-  await kv.rpush(U.open(userId), p.id);
+  await Promise.all([kv.rpush(K.bets(p.id), JSON.stringify(bet)), kv.rpush(U.open(userId), p.id)]);
   const stake = Math.round(amount * 100);
   await Promise.all([
+    kv.expire(K.bets(p.id), BETS_TTL_SECONDS),
     kv.incrby(K.volume, stake),
     kv.incrby(K.count, 1),
     kv.zadd(K.online, now, userId),

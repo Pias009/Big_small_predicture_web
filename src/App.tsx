@@ -147,7 +147,6 @@ export default function App() {
   const [polledBoard, setPolledBoard] = useState<LiveBoard | null>(null);
   const [liveAdmin, setLiveAdmin] = useState<LiveAdminData | null>(null);
   const pollNow = useRef<() => void>(() => {});
-  const betInFlight = useRef(false);
   /** Logged on the next ping: how this session started. */
   const pendingEvent = useRef<'login' | 'register' | undefined>(undefined);
 
@@ -277,11 +276,6 @@ export default function App() {
         setUserBets((prev) => [d.bet, ...prev]);
         setCurrentUser((u) => (u ? { ...u, balance: d.updatedBalance } : u));
         notify('success', `Bet placed: ${money(d.bet.amount)} on ${pickLabel(d.bet.choice)}`);
-        // Clock mode registered the bet with the live table first; show it there now
-        if (clockModeRef.current) {
-          broadcastLiveChange({ action: 'bet', interval: intervalRef.current });
-          pollNow.current();
-        }
       });
 
       socket.on('BET_ERROR', (d: { message: string }) => {
@@ -727,25 +721,27 @@ export default function App() {
       socket.emit('PLACE_BET', { userId: session.userId, intervalSeconds: activeInterval, roundId: round?.id, choice: pick, amount, betId });
     if (!clockModeRef.current || !round) return emit();
 
-    // The server takes the stake from the wallet first (and enforces pauses and limits); only an
-    // accepted bet is shown here. No offline fallback: a bet the server never saw isn't a bet.
+    // Shown at once (stake taken from the on-screen balance), then sent to the server, which owns the
+    // wallet and enforces pauses and limits. If the server refuses it, the bet is taken back.
     const link = getAccountReferral(session.userId);
     if (!link) return notify('error', 'Please log in again');
-    if (betInFlight.current) return;
-    betInFlight.current = true;
     const betId = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    const interval = activeInterval;
+    emit(betId);
     liveApi
-      .bet({ id: betId, userId: session.userId, secret: link.secret, username: session.username, interval: activeInterval, roundId: round.id, choice: pick, amount })
+      .bet({ id: betId, userId: session.userId, secret: link.secret, username: session.username, interval, roundId: round.id, choice: pick, amount })
       .then((r) => {
-        emit(betId);
         applyBalance(session.userId, r.balance);
+        broadcastLiveChange({ action: 'bet', interval });
+        pollNow.current();
       })
       .catch((err: Error & { status?: number }) => {
+        socket.emit('DROP_BET', { betId });
+        setUserBets((prev) => prev.filter((b) => b.id !== betId));
         soundEffects.lockWarning();
         notify('error', err.status && err.status < 500 ? err.message : "Can't reach the game server. Your bet wasn't placed.");
-        if (err.status === 409) syncWallet();
-      })
-      .finally(() => (betInFlight.current = false));
+        syncWallet();
+      });
   };
 
   const refresh = () => {

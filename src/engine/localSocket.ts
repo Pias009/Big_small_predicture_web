@@ -133,6 +133,9 @@ export class LocalSocket implements GameSocket {
           this.dispatch('STATE_SYNC', engine.getFullState(this.userId));
         }
         break;
+      case 'DROP_BET':
+        if (payload.betId) engine.dropBet(payload.betId);
+        break;
       // The app's copy of the server wallet; money itself only moves on the server
       case 'SET_BALANCE':
         if (payload.userId && Number.isFinite(payload.balance)) {
