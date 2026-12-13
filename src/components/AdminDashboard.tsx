@@ -141,7 +141,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // ---------------------------------------------------------------------------
   // 3. HOUSE MARGIN / WIN RATE (AUTO DAILY CALCULATION)
   // ---------------------------------------------------------------------------
-  const currentTargetMargin = settings.houseRisk?.targetHouseMarginPercent ?? 60;
+  const currentTargetMargin = settings.houseRisk?.targetHouseMarginPercent ?? DEFAULT_HOUSE_RISK_SETTINGS.targetHouseMarginPercent;
   const [houseMargin, setHouseMargin] = useState<number>(currentTargetMargin);
   const [isSaved, setIsSaved] = useState<boolean>(false);
 
@@ -157,8 +157,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const updatedRisk: HouseRiskSettings = {
       ...existing,
       targetHouseMarginPercent: rate,
-      minHouseMarginPercent: Math.max(40, rate - 5),
-      maxHouseMarginPercent: Math.min(95, rate + 5),
+      minHouseMarginPercent: Math.max(10, rate - 10),
+      maxHouseMarginPercent: Math.min(90, rate + 10),
     };
     onUpdateSettings({ houseRisk: updatedRisk });
     setIsSaved(true);
@@ -622,7 +622,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* Segmented Preset Selector */}
           <div className="space-y-2">
             <div className="grid grid-cols-4 gap-1.5">
-              {[55, 60, 70, 80].map((rate) => (
+              {[25, 35, 50, 65].map((rate) => (
                 <button
                   key={rate}
                   type="button"
@@ -641,8 +641,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {/* Precision Range Slider */}
             <input
               type="range"
-              min="50"
-              max="90"
+              min="15"
+              max="85"
               step="1"
               value={houseMargin}
               onChange={(e) => setHouseMargin(Number(e.target.value))}
@@ -786,8 +786,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </span>
                     </td>
                     <td className="py-2 font-bold text-white">{r.winning_digit ?? '-'}</td>
-                    <td className="py-2 font-black text-emerald-400">
-                      +{r.house_profit < 0 ? '0.00' : `৳${r.house_profit.toFixed(0)}`}
+                    <td className={`py-2 font-black ${r.house_profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {r.house_profit >= 0 ? `+৳${r.house_profit.toFixed(0)}` : `-৳${Math.abs(r.house_profit).toFixed(0)}`}
                     </td>
                     <td className="py-2 text-right">
                       <span

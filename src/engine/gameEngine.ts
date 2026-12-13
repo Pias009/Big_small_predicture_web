@@ -24,7 +24,9 @@ import {
   initialRolling12hStats,
   resolveRiskOptimizedDigit,
   update12hRollingBankroll,
+  updatePlayerSessions,
   type HouseRiskSettings,
+  type PlayerSessionStats,
   type Rolling12hStats,
 } from './houseRiskEngine.ts';
 
@@ -93,6 +95,7 @@ export class GameEngine {
   private readonly recentHistory = new Map<IntervalSeconds, Round[]>();
   private readonly betsLedger: Bet[] = [];
   private readonly allRoundsAudit: Round[] = [];
+  private readonly playerSessions = new Map<string, PlayerSessionStats>();
   private readonly listeners = new Set<Broadcast>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -231,7 +234,9 @@ export class GameEngine {
       naturalDigit,
       this.settings.houseRisk,
       this.stats.rolling12h,
-      { digit: overrideDigit, choice: overrideChoice }
+      { digit: overrideDigit, choice: overrideChoice },
+      this.playerSessions,
+      round?.id
     );
     const algoWinner: Choice = riskResult.digit >= 5 ? 'BIG' : 'SMALL';
 
@@ -285,12 +290,15 @@ export class GameEngine {
     const overrideChoice = this.settings.manualOverrideChoice?.[interval];
     const naturalDigit = this.draw(interval, Date.parse(round.starts_at));
 
+    const minimalBets = roundBets.map((b) => ({ userId: b.user_id, choice: b.choice, amount: b.amount }));
     const riskResult = resolveRiskOptimizedDigit(
-      roundBets.map((b) => ({ userId: b.user_id, choice: b.choice, amount: b.amount })),
+      minimalBets,
       naturalDigit,
       this.settings.houseRisk,
       this.stats.rolling12h,
-      { digit: overrideDigit, choice: overrideChoice }
+      { digit: overrideDigit, choice: overrideChoice },
+      this.playerSessions,
+      round.id
     );
 
     const winningDigit = riskResult.digit;
@@ -355,6 +363,9 @@ export class GameEngine {
         Date.now(),
         this.settings.houseRisk
       );
+    }
+    if (minimalBets.length > 0) {
+      updatePlayerSessions(this.playerSessions, minimalBets, winningDigit);
     }
 
     const historyList = this.recentHistory.get(interval) || [];

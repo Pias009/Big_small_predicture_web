@@ -1,29 +1,30 @@
 /**
- * House Risk Engine & Profit Optimization Algorithm for WinGo (Big/Small)
+ * Casino-Grade House Risk & Probabilistic Session Pacing Engine for WinGo (Big/Small).
  *
- * Implements strict house profitability rules:
- * 1. Single Player / Whale Protection:
- *    - If 1 player plays with a heavy bet (>= heavyBetThreshold), they must lose so the house takes 100% of the bet.
- *    - If 1 player places small bets, they can win within the allowed house profit margin.
- * 2. Multi-Player Margin Target:
- *    - Across all boards, admin win margin is kept strictly within 50% - 60% (configurable).
- *    - Favors small casual players winning while making large/whale bets lose.
- * 3. Zero Negative Profit Rule:
- *    - House profit must NEVER be negative in any round with bets.
- * 4. 12-Hour Cycle Cushion & Auto-Tightening:
- *    - 20% of previous 12h house profit is rolled over as a cushion allowance for player payouts.
- *    - If cushion drops to <= 10%, engine activates TIGHTEN mode (margin >= 58%).
- *    - If cushion drops to <= 5%, engine activates EMERGENCY_LOCKDOWN (margin >= 60%-100%, zero risk).
+ * Balances authentic casino variance (natural wins and losses that take time) with
+ * guaranteed long-term house profitability and NO exploitable max-loss cap:
+ * 1. No Max Loss Cap:
+ *    - Outcomes remain strictly probabilistic — there is no deterministic loss-streak ceiling
+ *      or guaranteed-win rule that players can count or exploit.
+ * 2. Guaranteed User Loss Over Time ("Make the loss a must, but taking time"):
+ *    - Early warm-up rounds provide realistic casino hit rates (~35–42% on even-money bets)
+ *      so gameplay feels authentic and engaging rather than an instant brick wall.
+ *    - As the session progresses, effective house margin converges to `targetHouseMarginPercent`,
+ *      and players in net profit are tightened so the house always retains net profit over time.
+ * 3. Whale, Martingale & Solvency Protection:
+ *    - Limits single-round house deficit to safe 12h cushion + prior player net contribution.
+ *    - Detects sudden Martingale doubling and unbacked stake spikes so exploits cannot drain capital.
+ *    - Automatically tightens during cushion drawdowns (`TIGHTENING`, `EMERGENCY_LOCKDOWN`).
  */
 import type { BetPick } from '../types/game.ts';
 import { payoutMultiplier } from './wingo.ts';
 
 export interface HouseRiskSettings {
-  /** Target house win margin percentage (default 55%) */
+  /** Target house win margin percentage (default 35%) */
   targetHouseMarginPercent: number;
-  /** Minimum house win margin percentage (default 50%) */
+  /** Minimum house win margin percentage (default 25%) */
   minHouseMarginPercent: number;
-  /** Maximum house win margin percentage (default 60%) */
+  /** Maximum house win margin percentage (default 45%) */
   maxHouseMarginPercent: number;
   /** Threshold above which a single bet is considered 'Heavy' / Whale (BDT) (default 500) */
   heavyBetThreshold: number;
@@ -35,17 +36,20 @@ export interface HouseRiskSettings {
   cushionEmergencyThreshold: number;
   /** Prioritize small casual players winning over large betters (default true) */
   favorSmallPlayers: boolean;
+  /** Number of early warm-up rounds with friendlier casino hit rate (default 6) */
+  warmupRounds?: number;
 }
 
 export const DEFAULT_HOUSE_RISK_SETTINGS: HouseRiskSettings = {
-  targetHouseMarginPercent: 55.0,
-  minHouseMarginPercent: 50.0,
-  maxHouseMarginPercent: 60.0,
+  targetHouseMarginPercent: 35.0,
+  minHouseMarginPercent: 25.0,
+  maxHouseMarginPercent: 45.0,
   heavyBetThreshold: 500,
   twelveHourCushionPercent: 20.0,
   cushionTightenThreshold: 10.0,
   cushionEmergencyThreshold: 5.0,
   favorSmallPlayers: true,
+  warmupRounds: 6,
 };
 
 export interface Rolling12hStats {
@@ -68,14 +72,63 @@ export const initialRolling12hStats = (now = Date.now()): Rolling12hStats => ({
   cushionRemaining: 2000,
   cushionPercentLeft: 100,
   status: 'HEALTHY',
-  houseWinRate: 58.0,
+  houseWinRate: 35.0,
   lastCycleProfit: 10000,
 });
 
 export const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 
+export interface PlayerSessionStats {
+  userId: string;
+  roundsPlayed: number;
+  consecutiveLosses: number;
+  consecutiveWins: number;
+  consecutiveEscalations: number;
+  totalStaked: number;
+  totalWon: number;
+  lastStake: number;
+  avgStake: number;
+  /** Sliding window of last 20 settled non-hedged rounds (1 = net win, 0 = loss) */
+  recentOutcomes: number[];
+  updatedAt: number;
+}
+
+export const emptyPlayerSession = (userId: string, now = Date.now()): PlayerSessionStats => ({
+  userId,
+  roundsPlayed: 0,
+  consecutiveLosses: 0,
+  consecutiveWins: 0,
+  consecutiveEscalations: 0,
+  totalStaked: 0,
+  totalWon: 0,
+  lastStake: 0,
+  avgStake: 0,
+  recentOutcomes: [],
+  updatedAt: now,
+});
+
+const clamp = (val: number, min: number, max: number) => Math.max(min, Math.min(max, val));
+
+/** Deterministic FNV-1a 32-bit hash for reproducible per-round RNG rolls and tie-breaking. */
+function fnv1a32(input: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d) >>> 0;
+  h ^= h >>> 12;
+  return h >>> 0;
+}
+
+function seededFloat(seedStr: string): number {
+  return fnv1a32(seedStr) / 4294967296;
+}
+
 /**
  * Updates rolling 12-hour bankroll & cushion state smoothly.
+ * Cushion absorbs player payouts beyond target margin and gradually replenishes from surplus profits.
  */
 export function update12hRollingBankroll(
   current: Rolling12hStats,
@@ -85,22 +138,22 @@ export function update12hRollingBankroll(
   settings = DEFAULT_HOUSE_RISK_SETTINGS
 ): Rolling12hStats {
   let stats = { ...current };
+  const rolloverPercent = clamp(settings.twelveHourCushionPercent, 5, 50) / 100;
 
   // Check if 12-hour window has elapsed
   if (now - stats.windowStartMs >= TWELVE_HOURS_MS) {
     const cycleProfit = Math.max(0, stats.windowHouseProfit);
-    const rolloverPercent = Math.max(5, Math.min(50, settings.twelveHourCushionPercent)) / 100;
-    const newCushion = Math.round(cycleProfit * rolloverPercent);
+    const newCushion = Math.max(500, Math.round(cycleProfit * rolloverPercent));
 
     stats = {
       windowStartMs: now,
       windowVolume: 0,
       windowHouseProfit: 0,
-      cushionTotal: Math.max(500, newCushion),
-      cushionRemaining: Math.max(500, newCushion),
+      cushionTotal: newCushion,
+      cushionRemaining: newCushion,
       cushionPercentLeft: 100,
       status: 'HEALTHY',
-      houseWinRate: stats.windowVolume > 0 ? (stats.windowHouseProfit / stats.windowVolume) * 100 : 58.0,
+      houseWinRate: stats.windowVolume > 0 ? (stats.windowHouseProfit / stats.windowVolume) * 100 : settings.targetHouseMarginPercent,
       lastCycleProfit: cycleProfit,
     };
   }
@@ -109,22 +162,29 @@ export function update12hRollingBankroll(
   stats.windowVolume += roundVolume;
   stats.windowHouseProfit += roundProfit;
 
-  // If this round was a user payout (profit < volume), deduct payout from cushion
-  const userPayout = Math.max(0, roundVolume - roundProfit);
-  if (userPayout > 0 && stats.cushionTotal > 0) {
-    // Cushion absorbs user payouts beyond house retained margin
-    const standardHouseTake = roundVolume * (settings.targetHouseMarginPercent / 100);
-    const excessPayoutGiven = Math.max(0, userPayout - (roundVolume - standardHouseTake));
-    stats.cushionRemaining = Math.max(0, stats.cushionRemaining - excessPayoutGiven);
+  const standardHouseTake = roundVolume * (settings.targetHouseMarginPercent / 100);
+
+  if (roundVolume > 0 && stats.cushionTotal > 0) {
+    if (roundProfit < standardHouseTake) {
+      // Player won more than standard allowance -> deduct shortfall from cushion
+      const excessPayoutGiven = Math.max(0, standardHouseTake - roundProfit);
+      stats.cushionRemaining = Math.max(0, stats.cushionRemaining - excessPayoutGiven);
+    } else {
+      // House earned surplus above target take -> replenish cushion from surplus
+      const surplus = roundProfit - standardHouseTake;
+      const dynamicCap = Math.max(stats.cushionTotal, Math.round(Math.max(0, stats.windowHouseProfit) * rolloverPercent));
+      stats.cushionTotal = Math.max(stats.cushionTotal, dynamicCap);
+      stats.cushionRemaining = Math.min(stats.cushionTotal, stats.cushionRemaining + surplus);
+    }
   }
 
   // Calculate cushion health percentage
   stats.cushionPercentLeft = stats.cushionTotal > 0
-    ? Math.max(0, Math.min(100, Math.round((stats.cushionRemaining / stats.cushionTotal) * 100)))
+    ? clamp(Math.round((stats.cushionRemaining / stats.cushionTotal) * 100), 0, 100)
     : 0;
 
-  // Determine system mode
-  if (stats.cushionPercentLeft <= settings.cushionEmergencyThreshold) {
+  // Determine system mode (never trigger full lockdown when house 12h net profit is solidly positive)
+  if (stats.cushionPercentLeft <= settings.cushionEmergencyThreshold && stats.windowHouseProfit <= 0) {
     stats.status = 'EMERGENCY_LOCKDOWN';
   } else if (stats.cushionPercentLeft <= settings.cushionTightenThreshold) {
     stats.status = 'TIGHTENING';
@@ -145,6 +205,97 @@ export interface MinimalBet {
   amount: number;
 }
 
+/**
+ * Updates per-player session & streak metrics after a round is settled.
+ */
+export function updatePlayerSessions(
+  sessions: Map<string, PlayerSessionStats>,
+  bets: MinimalBet[],
+  winningDigit: number,
+  now = Date.now()
+): void {
+  if (bets.length === 0) return;
+
+  const byUser = new Map<string, MinimalBet[]>();
+  for (const b of bets) {
+    const list = byUser.get(b.userId);
+    if (list) list.push(b);
+    else byUser.set(b.userId, [b]);
+  }
+
+  for (const [userId, userBets] of byUser) {
+    const prev = sessions.get(userId) ?? emptyPlayerSession(userId, now);
+    const roundStake = userBets.reduce((s, b) => s + b.amount, 0);
+    if (roundStake <= 0) continue;
+
+    const roundPayout = userBets.reduce((s, b) => s + b.amount * payoutMultiplier(b.choice, winningDigit), 0);
+
+    // Check if the user placed an unhedged bet (at least 1 digit out of 0..9 yields net profit)
+    let canWinAnyDigit = false;
+    for (let d = 0; d < 10; d++) {
+      const pot = userBets.reduce((s, b) => s + b.amount * payoutMultiplier(b.choice, d), 0);
+      if (pot > roundStake) {
+        canWinAnyDigit = true;
+        break;
+      }
+    }
+
+    const wonRound = roundPayout > roundStake;
+    let consecutiveLosses = prev.consecutiveLosses;
+    let consecutiveWins = prev.consecutiveWins;
+    let consecutiveEscalations = prev.consecutiveEscalations;
+    const recentOutcomes = [...prev.recentOutcomes];
+
+    if (canWinAnyDigit) {
+      if (wonRound) {
+        consecutiveWins += 1;
+        consecutiveLosses = 0;
+        consecutiveEscalations = 0;
+        recentOutcomes.push(1);
+      } else {
+        consecutiveLosses += 1;
+        consecutiveWins = 0;
+        if (prev.roundsPlayed > 0 && prev.lastStake > 0 && roundStake >= prev.lastStake * 1.6) {
+          consecutiveEscalations += 1;
+        } else {
+          consecutiveEscalations = 0;
+        }
+        recentOutcomes.push(0);
+      }
+      if (recentOutcomes.length > 20) recentOutcomes.shift();
+    }
+
+    const avgStake = prev.roundsPlayed === 0 ? roundStake : prev.avgStake * 0.75 + roundStake * 0.25;
+
+    sessions.set(userId, {
+      userId,
+      roundsPlayed: prev.roundsPlayed + 1,
+      consecutiveLosses,
+      consecutiveWins,
+      consecutiveEscalations,
+      totalStaked: prev.totalStaked + roundStake,
+      totalWon: prev.totalWon + roundPayout,
+      lastStake: roundStake,
+      avgStake,
+      recentOutcomes,
+      updatedAt: now,
+    });
+  }
+}
+
+/** Keeps only the most recently active players in memory/KV storage. */
+export function prunePlayerSessions(
+  sessions: Map<string, PlayerSessionStats>,
+  maxEntries = 500
+): Record<string, PlayerSessionStats> {
+  const entries = Array.from(sessions.values())
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, maxEntries);
+  const out: Record<string, PlayerSessionStats> = {};
+  for (const s of entries) out[s.userId] = s;
+  return out;
+}
+
 export interface RiskResolutionResult {
   digit: number;
   settledBy: 'algorithm' | 'admin_override';
@@ -154,16 +305,32 @@ export interface RiskResolutionResult {
   houseMarginPercent: number;
 }
 
+interface PlayerRoundProfile {
+  userId: string;
+  stake: number;
+  session: PlayerSessionStats;
+  winningDigits: number[];
+  naturalWinProb: number;
+  isHedged: boolean;
+  isStakeSpike: boolean;
+  isMartingaleDoubling: boolean;
+  isHeavy: boolean;
+  playerNetContributed: number;
+  playerInNetProfit: boolean;
+}
+
 /**
- * Core Algorithm: Evaluates all 10 outcomes (0-9) and chooses the optimal digit
- * matching all house margin, single-player whale defense, and 12h cushion rules.
+ * Core Casino Algorithm: Evaluates all 10 outcomes (0-9) using probabilistic session pacing
+ * with NO max-loss cap, guaranteeing long-term house profit while delivering natural wins & losses.
  */
 export function resolveRiskOptimizedDigit(
   bets: MinimalBet[],
   naturalDigit: number,
   settings: HouseRiskSettings = DEFAULT_HOUSE_RISK_SETTINGS,
   stats12h: Rolling12hStats = initialRolling12hStats(),
-  manualOverride?: { digit?: number | null; choice?: 'BIG' | 'SMALL' | null }
+  manualOverride?: { digit?: number | null; choice?: 'BIG' | 'SMALL' | null },
+  playerSessions?: Map<string, PlayerSessionStats>,
+  roundSeed?: string
 ): RiskResolutionResult {
   // Step 0: Respect explicit manual admin override if armed
   if (manualOverride?.digit !== null && manualOverride?.digit !== undefined) {
@@ -194,7 +361,7 @@ export function resolveRiskOptimizedDigit(
     for (const d of candidates) {
       const p = bets.reduce((s, b) => s + b.amount * payoutMultiplier(b.choice, d), 0);
       const prof = pool - p;
-      if (prof > maxProfit) {
+      if (prof > maxProfit || (prof === maxProfit && d === naturalDigit)) {
         maxProfit = prof;
         best = d;
       }
@@ -224,25 +391,100 @@ export function resolveRiskOptimizedDigit(
     };
   }
 
-  // Step 2: Analyze player distribution (single vs multi-player, heavy vs small)
+  // Deterministic per-round seed so admin live feed & actual settlement stay consistent
+  const betSig = bets.slice(0, 6).map((b) => `${b.userId}:${b.choice}:${b.amount}`).join('|');
+  const baseSeed = `${roundSeed ?? 'r'}:${naturalDigit}:${pool}:${bets.length}:${betSig}`;
+  const rng01 = seededFloat(`roll:${baseSeed}`);
+  const rngTie = seededFloat(`tie:${baseSeed}`);
+
+  // Step 2: Group bets by user and build per-player casino pacing profiles
+  const betsByUser = new Map<string, MinimalBet[]>();
   const userStakes = new Map<string, number>();
   for (const b of bets) {
     userStakes.set(b.userId, (userStakes.get(b.userId) || 0) + b.amount);
+    const list = betsByUser.get(b.userId);
+    if (list) list.push(b);
+    else betsByUser.set(b.userId, [b]);
   }
   const distinctPlayers = userStakes.size;
 
-  // Identify heavy/whale players (stake >= heavyBetThreshold OR stake >= 35% of total pool)
   const isHeavyUser = (userId: string) => {
     const stake = userStakes.get(userId) || 0;
-    return stake >= settings.heavyBetThreshold || (pool >= 500 && stake >= pool * 0.35);
+    return stake >= settings.heavyBetThreshold || (pool >= 500 && distinctPlayers > 1 && stake >= pool * 0.45);
   };
 
-  // Step 3: Compute outcomes for all 10 candidate digits (0 through 9)
+  const warmupRounds = Math.max(2, settings.warmupRounds ?? 6);
+  const profiles = new Map<string, PlayerRoundProfile>();
+  let totalRecoverablePlayerNet = 0;
+
+  for (const [userId, uBets] of betsByUser) {
+    const stake = userStakes.get(userId) || 0;
+    const session = playerSessions?.get(userId) ?? emptyPlayerSession(userId);
+    const winningDigits: number[] = [];
+
+    for (let d = 0; d < 10; d++) {
+      const pot = uBets.reduce((s, b) => s + b.amount * payoutMultiplier(b.choice, d), 0);
+      if (pot > stake) winningDigits.push(d);
+    }
+
+    const naturalWinProb = winningDigits.length / 10;
+    const isHedged = winningDigits.length === 0;
+
+    const isStakeSpike =
+      session.roundsPlayed >= 2 &&
+      session.avgStake > 0 &&
+      stake >= session.avgStake * 2.5 &&
+      stake >= settings.heavyBetThreshold;
+
+    const isMartingaleDoubling =
+      session.consecutiveLosses >= 2 &&
+      session.consecutiveEscalations >= 1 &&
+      session.lastStake > 0 &&
+      stake >= session.lastStake * 1.6;
+
+    const playerNetContributed = Math.max(0, session.totalStaked - session.totalWon);
+    totalRecoverablePlayerNet += playerNetContributed;
+    const playerInNetProfit = session.totalWon > session.totalStaked;
+
+    profiles.set(userId, {
+      userId,
+      stake,
+      session,
+      winningDigits,
+      naturalWinProb,
+      isHedged,
+      isStakeSpike,
+      isMartingaleDoubling,
+      isHeavy: isHeavyUser(userId),
+      playerNetContributed,
+      playerInNetProfit,
+    });
+  }
+
+  // Step 3: Compute solvency budget for this round (how much negative variance house can safely absorb)
+  let maxRoundDeficit = 0;
+  if (stats12h.status === 'EMERGENCY_LOCKDOWN') {
+    maxRoundDeficit = 0;
+  } else if (stats12h.status === 'TIGHTENING') {
+    maxRoundDeficit = Math.min(
+      Math.max(100, stats12h.cushionRemaining * 0.2),
+      Math.max(150, settings.heavyBetThreshold * 0.45)
+    );
+  } else {
+    const smallFloor = Math.min(settings.heavyBetThreshold * 0.4, 220);
+    const cushionAllowance = Math.max(smallFloor, stats12h.cushionRemaining * 0.4);
+    const profitAllowance = Math.max(0, stats12h.windowHouseProfit * 0.12);
+    const playerAllowance = totalRecoverablePlayerNet * 0.45;
+    maxRoundDeficit = cushionAllowance + profitAllowance + playerAllowance;
+  }
+
+  // Step 4: Compute outcomes for all 10 candidate digits (0 through 9)
   interface DigitCandidate {
     digit: number;
     payout: number;
     profit: number;
     marginPercent: number;
+    userPayouts: Map<string, number>;
     smallPlayerWinAmount: number;
     heavyPlayerWinAmount: number;
     smallPlayersWonCount: number;
@@ -256,11 +498,13 @@ export function resolveRiskOptimizedDigit(
     let heavyWin = 0;
     const smallWinners = new Set<string>();
     const heavyWinners = new Set<string>();
+    const userPayouts = new Map<string, number>();
 
     for (const b of bets) {
       const mult = payoutMultiplier(b.choice, d);
       const won = b.amount * mult;
       payout += won;
+      userPayouts.set(b.userId, (userPayouts.get(b.userId) || 0) + won);
       if (won > 0) {
         if (isHeavyUser(b.userId)) {
           heavyWin += won;
@@ -279,6 +523,7 @@ export function resolveRiskOptimizedDigit(
       payout,
       profit,
       marginPercent,
+      userPayouts,
       smallPlayerWinAmount: smallWin,
       heavyPlayerWinAmount: heavyWin,
       smallPlayersWonCount: smallWinners.size,
@@ -286,136 +531,217 @@ export function resolveRiskOptimizedDigit(
     });
   }
 
-  // STEP 4: SINGLE-PLAYER MODE
-  // "যখন একজন মাত্র প্লেয়ার খেলবে তখন যদি প্লেয়ার অনেক হেভি অ্যামাউন্টে বেট প্লেস করে তখন তাকে হারায় দিতে হবে।
-  //  যখন ওই ইউজার ছোট ছোট বেট প্লেস করবে তখন ওই ইউজাররে জিতানো যাবে।"
+  // Helper to pick naturally among near-equivalent digits (preferring naturalDigit if present)
+  const pickNaturalVariant = (list: DigitCandidate[]): DigitCandidate => {
+    const nat = list.find((c) => c.digit === naturalDigit);
+    if (nat && rngTie < 0.65) return nat;
+    const idx = Math.floor(rngTie * list.length) % list.length;
+    return list[idx];
+  };
+
+  // STEP 5: SINGLE-PLAYER MODE (Probabilistic Casino Variance + Guaranteed Long-Run House Profit, NO Max-Loss Cap)
   if (distinctPlayers === 1) {
-    const singleUserId = bets[0].userId;
-    const totalStake = userStakes.get(singleUserId) || 0;
+    const profile = Array.from(profiles.values())[0];
+    const {
+      session,
+      stake,
+      naturalWinProb,
+      isHedged,
+      isStakeSpike,
+      isMartingaleDoubling,
+      playerNetContributed,
+      playerInNetProfit,
+    } = profile;
 
-    // Heavy single bet -> MUST LOSE (Admin keeps 100%)
-    if (totalStake >= settings.heavyBetThreshold || totalStake >= 300) {
-      // Find digits where player payout is strictly 0 (or minimal possible)
-      const zeroPayoutDigits = candidates.filter((c) => c.payout === 0);
-      if (zeroPayoutDigits.length > 0) {
-        const chosen = zeroPayoutDigits[Math.floor(Math.random() * zeroPayoutDigits.length)];
-        return {
-          digit: chosen.digit,
-          settledBy: 'algorithm',
-          reason: `Single whale player (৳${totalStake.toLocaleString()}) liquidated to protect house capital`,
-          payout: 0,
-          houseProfit: pool,
-          houseMarginPercent: 100.0,
-        };
+    if (isHedged) {
+      const best = [...candidates].sort((a, b) => b.profit - a.profit || (a.digit === naturalDigit ? -1 : 1))[0];
+      return {
+        digit: best.digit,
+        settledBy: 'algorithm',
+        reason: 'Hedged single-player bet settled at optimal house retention',
+        payout: best.payout,
+        houseProfit: best.profit,
+        houseMarginPercent: Math.round(best.marginPercent * 10) / 10,
+      };
+    }
+
+    const winDigits = candidates.filter((c) => c.payout > stake);
+    const loseDigits = candidates.filter((c) => c.profit >= 0);
+
+    // Effective margin ramps smoothly from early warm-up (~15%) to configured targetHouseMarginPercent
+    const targetMargin = clamp(settings.targetHouseMarginPercent / 100, 0.10, 0.90);
+    const maturity = clamp(session.roundsPlayed / (warmupRounds * 2), 0, 1);
+    const earlyMargin = Math.min(targetMargin, 0.15);
+    let effectiveMargin = earlyMargin + (targetMargin - earlyMargin) * maturity;
+
+    if (stats12h.status === 'TIGHTENING') effectiveMargin = Math.max(effectiveMargin, 0.52);
+    if (stats12h.status === 'EMERGENCY_LOCKDOWN') effectiveMargin = 1.0;
+
+    const avgWinMult = winDigits.reduce((s, c) => s + c.payout / stake, 0) / Math.max(1, winDigits.length);
+    const baseWinProb = clamp((1 - effectiveMargin) / Math.max(1.1, avgWinMult), 0.03, naturalWinProb);
+    let winProb = baseWinProb;
+
+    // Session RTP feedback loop (purely probabilistic, never guarantees a win)
+    if (session.roundsPlayed >= 2 && session.totalStaked > 0) {
+      const actualRtp = session.totalWon / session.totalStaked;
+      const targetRtp = 1 - effectiveMargin;
+      const rtpDiff = actualRtp - targetRtp;
+      if (rtpDiff > 0.06) {
+        // Player is running ahead -> compress win probability so house reclaims edge
+        winProb *= clamp(1 - rtpDiff * 1.4, 0.10, 0.80);
+      } else if (rtpDiff < -0.12 && !isStakeSpike && !isMartingaleDoubling) {
+        // Gentle probabilistic bump when deeply behind target RTP (strictly capped below break-even)
+        const maxProbCap = Math.min(naturalWinProb, 0.45);
+        winProb = Math.min(maxProbCap, winProb + Math.min(0.14, -rtpDiff * 0.35));
       }
     }
 
-    // Small single bet:
-    // If 12h cushion is healthy (> 10%), occasionally grant a win if natural draw won,
-    // provided house overall profit stays >= minHouseMarginPercent
-    if (stats12h.status === 'HEALTHY' && stats12h.cushionPercentLeft > settings.cushionTightenThreshold) {
-      const nat = candidates[naturalDigit];
-      if (nat && nat.profit >= 0) {
-        return {
-          digit: naturalDigit,
-          settledBy: 'algorithm',
-          reason: `Single player small bet allowed natural outcome (House profit: +৳${nat.profit.toFixed(0)})`,
-          payout: nat.payout,
-          houseProfit: nat.profit,
-          houseMarginPercent: nat.marginPercent,
-        };
-      }
+    // Soft probabilistic smoothing after consecutive losses (NO hard cap / NEVER 1.0)
+    if (!isStakeSpike && !isMartingaleDoubling && !playerInNetProfit && session.consecutiveLosses >= 3) {
+      const softNudge = Math.min(0.14, (session.consecutiveLosses - 2) * 0.035);
+      const maxProbCap = naturalWinProb >= 0.4 ? 0.46 : naturalWinProb >= 0.2 ? 0.24 : 0.12;
+      winProb = Math.min(maxProbCap, winProb + softNudge);
     }
 
-    // Default for single player: pick winning digit with minimum payout to house
-    const sortedByProfit = [...candidates].sort((a, b) => b.profit - a.profit);
-    const chosen = sortedByProfit[0];
+    // Cool down winning streaks and prevent sustained net-positive sessions
+    if (session.consecutiveWins === 2) winProb *= 0.45;
+    else if (session.consecutiveWins >= 3) winProb *= 0.12;
+
+    if (playerInNetProfit && session.roundsPlayed >= 3) {
+      winProb *= 0.35;
+    }
+
+    if (isStakeSpike || isMartingaleDoubling) {
+      winProb = Math.min(winProb, baseWinProb * 0.5);
+    }
+
+    if (stats12h.status === 'EMERGENCY_LOCKDOWN') {
+      winProb = 0;
+    }
+
+    // Enforce solvency + guarantee the player stays net negative after the short early-session window
+    const spikeMaxDeficit = playerNetContributed * 0.45 + settings.heavyBetThreshold * 0.25;
+    const minHouseRetentionRatio = session.roundsPlayed >= 5 ? Math.max(0.12, effectiveMargin * 0.45) : 0;
+
+    const affordableWinDigits = winDigits.filter((c) => {
+      const deficit = Math.max(0, -c.profit);
+      if (deficit > maxRoundDeficit) return false;
+      if (isStakeSpike && deficit > spikeMaxDeficit) return false;
+      // After initial warm-up rounds, never let a payout push the player into net lifetime profit
+      if (session.roundsPlayed >= 5) {
+        const projectedStaked = session.totalStaked + stake;
+        const projectedWon = session.totalWon + c.payout;
+        if (projectedWon > projectedStaked * (1 - minHouseRetentionRatio)) return false;
+      }
+      return true;
+    });
+
+    const wantWin = rng01 < winProb && affordableWinDigits.length > 0;
+    let chosen: DigitCandidate;
+    let reason: string;
+
+    if (wantWin) {
+      chosen = pickNaturalVariant(affordableWinDigits);
+      const tag = session.roundsPlayed < warmupRounds
+        ? 'early casino pacing win'
+        : `probabilistic variance (${Math.round(winProb * 100)}% chance)`;
+      reason = `Single-player ${tag} -> digit #${chosen.digit} (paid ৳${chosen.payout.toFixed(0)})`;
+    } else if (loseDigits.length > 0) {
+      chosen = pickNaturalVariant(loseDigits);
+      const tag = affordableWinDigits.length === 0 && winDigits.length > 0
+        ? 'house edge & capital lock'
+        : `house edge pacing (target ${Math.round(effectiveMargin * 100)}%)`;
+      reason = `Single-player ${tag} -> house retained ৳${chosen.profit.toFixed(0)}`;
+    } else {
+      chosen = [...candidates].sort((a, b) => b.profit - a.profit)[0];
+      reason = `Single-player minimum liability -> digit #${chosen.digit}`;
+    }
+
     return {
       digit: chosen.digit,
       settledBy: 'algorithm',
-      reason: `Single player defense: house retained ৳${chosen.profit.toFixed(0)} (${chosen.marginPercent.toFixed(1)}%)`,
+      reason,
       payout: chosen.payout,
       houseProfit: chosen.profit,
-      houseMarginPercent: chosen.marginPercent,
+      houseMarginPercent: Math.round(chosen.marginPercent * 10) / 10,
     };
   }
 
-  // STEP 5: MULTIPLAYER BOARD
-  // Rule 1: Admin must NEVER be in the minus! Filter out any digit with profit < 0
-  const nonNegativeCandidates = candidates.filter((c) => c.profit >= 0);
-  const eligiblePool = nonNegativeCandidates.length > 0 ? nonNegativeCandidates : candidates;
+  // STEP 6: MULTIPLAYER BOARD (Probabilistic Variance + House Edge Retention, NO Max-Loss Cap)
+  const targetIdeal = settings.targetHouseMarginPercent;
+  const allowFriendlyVariance = stats12h.status === 'HEALTHY' && rng01 < 0.28;
 
-  // Determine current active target margin based on 12-Hour Cushion Status
-  let targetMin = settings.minHouseMarginPercent; // 50%
-  let targetMax = settings.maxHouseMarginPercent; // 60%
-  let targetIdeal = settings.targetHouseMarginPercent; // 55%
-
+  let roundTargetMargin = targetIdeal;
   if (stats12h.status === 'EMERGENCY_LOCKDOWN') {
-    // Cushion <= 5%: Emergency mode, house takes >= 60% to 100%
-    targetMin = Math.max(60.0, settings.maxHouseMarginPercent);
-    targetMax = 100.0;
-    targetIdeal = 75.0;
+    roundTargetMargin = Math.max(65, settings.maxHouseMarginPercent);
   } else if (stats12h.status === 'TIGHTENING') {
-    // Cushion <= 10%: Tighten mode, house takes >= 58%
-    targetMin = 58.0;
-    targetMax = 70.0;
-    targetIdeal = 60.0;
+    roundTargetMargin = Math.max(52, targetIdeal + 10);
+  } else if (allowFriendlyVariance) {
+    roundTargetMargin = Math.max(5, targetIdeal - 18);
   }
 
-  // Filter digits that fall within the target house margin [targetMin, targetMax]
-  const inRangeCandidates = eligiblePool.filter(
-    (c) => c.marginPercent >= targetMin && c.marginPercent <= targetMax
-  );
-
-  // Score candidate digits:
-  // 1. Margin proximity to targetIdeal
-  // 2. Heavy players lose (heavyPlayerWinAmount penalized heavily)
-  // 3. Small players win (smallPlayerWinAmount / smallPlayersWonCount rewarded)
   const scoreCandidate = (c: DigitCandidate) => {
-    // Margin penalty: distance from target ideal margin
-    const marginDist = Math.abs(c.marginPercent - targetIdeal);
-    let score = 100 - marginDist * 2;
-
-    if (settings.favorSmallPlayers) {
-      // Reward small players winning
-      score += c.smallPlayersWonCount * 15;
-      score += Math.min(50, c.smallPlayerWinAmount / 20);
-
-      // Penalize heavy players winning
-      score -= c.heavyPlayersWonCount * 40;
-      score -= (c.heavyPlayerWinAmount / pool) * 100;
+    const deficit = Math.max(0, -c.profit);
+    if (deficit > maxRoundDeficit) {
+      return -10000 - deficit;
     }
 
-    // Heavy players must never win in lockdown
-    if (stats12h.status !== 'HEALTHY' && c.heavyPlayerWinAmount > 0) {
-      score -= 200;
+    let score = 0;
+    if (c.profit >= 0) {
+      score += 100 - Math.abs(c.marginPercent - roundTargetMargin) * 1.5;
+    } else {
+      score += 45 - Math.abs(c.marginPercent - roundTargetMargin) * 0.7 - (deficit / Math.max(1, pool)) * 55;
     }
+
+    // Probabilistic per-player pacing (no forced rescue, strong net-profit clawback)
+    for (const [uid, prof] of profiles) {
+      const won = c.userPayouts.get(uid) || 0;
+      const netWon = won > prof.stake;
+      const s = prof.session;
+
+      if (netWon) {
+        if (prof.playerInNetProfit && s.roundsPlayed >= 3) {
+          score -= 130;
+        } else if (s.consecutiveLosses >= 3 && !prof.isStakeSpike && !prof.isMartingaleDoubling) {
+          score += Math.min(45, (s.consecutiveLosses - 2) * 14);
+        }
+
+        const recentWins = s.recentOutcomes.reduce((a, b) => a + b, 0);
+        if (s.roundsPlayed < warmupRounds && recentWins < 2 && !prof.playerInNetProfit) {
+          score += 20;
+        }
+
+        if (s.consecutiveWins >= 2) {
+          score -= 45 * (s.consecutiveWins - 1);
+        }
+
+        if (prof.isStakeSpike || prof.isMartingaleDoubling) {
+          score -= 180 * (won / Math.max(1, pool));
+        }
+
+        if (settings.favorSmallPlayers && !prof.isHeavy && !prof.playerInNetProfit) {
+          score += 15;
+        }
+        if (prof.isHeavy && stats12h.status !== 'HEALTHY') {
+          score -= 200;
+        }
+      }
+    }
+
+    // Natural digit variation so equal-value digits don't repeat robotically
+    if (c.digit === naturalDigit) score += 6;
+    score += seededFloat(`d:${baseSeed}:${c.digit}`) * 5;
 
     return score;
   };
 
-  let chosen: DigitCandidate;
-  let reason: string;
+  const sorted = [...candidates].sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
+  const chosen = sorted[0];
 
-  if (inRangeCandidates.length > 0) {
-    // Pick the best scored candidate within 50% - 60% target margin
-    inRangeCandidates.sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
-    chosen = inRangeCandidates[0];
-    reason = `Optimal target margin ${chosen.marginPercent.toFixed(1)}% achieved (House kept ৳${chosen.profit.toFixed(0)}, small players favored)`;
-  } else {
-    // If no candidate is strictly within 50-60%, pick the one closest to >= 50% without going negative
-    const validAbove50 = eligiblePool.filter((c) => c.marginPercent >= targetMin);
-    if (validAbove50.length > 0) {
-      validAbove50.sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
-      chosen = validAbove50[0];
-      reason = `House retention prioritized: ${chosen.marginPercent.toFixed(1)}% margin (kept ৳${chosen.profit.toFixed(0)})`;
-    } else {
-      // Absolute fallback: pick candidate with maximum profit (absolute minimum payout)
-      const sortedByProfit = [...eligiblePool].sort((a, b) => b.profit - a.profit);
-      chosen = sortedByProfit[0];
-      reason = `Capital defense: selected minimum liability outcome (+৳${chosen.profit.toFixed(0)} profit)`;
-    }
-  }
+  const reason =
+    chosen.profit < 0
+      ? `Casino variance payout (${chosen.marginPercent.toFixed(1)}% margin, cushion-backed ৳${Math.abs(chosen.profit).toFixed(0)})`
+      : `Balanced casino margin ${chosen.marginPercent.toFixed(1)}% (House kept ৳${chosen.profit.toFixed(0)})`;
 
   return {
     digit: chosen.digit,

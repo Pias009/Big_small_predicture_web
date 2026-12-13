@@ -104,14 +104,15 @@ export interface AdminLiveFeedPayload {
 }
 
 export interface HouseRiskSettings {
-  targetHouseMarginPercent: number; // default 55% (50% - 60% range)
-  minHouseMarginPercent: number; // default 50%
-  maxHouseMarginPercent: number; // default 60%
+  targetHouseMarginPercent: number; // default 35% (realistic casino edge over time)
+  minHouseMarginPercent: number; // default 25%
+  maxHouseMarginPercent: number; // default 45%
   heavyBetThreshold: number; // default 500 BDT
   twelveHourCushionPercent: number; // default 20%
   cushionTightenThreshold: number; // default 10%
   cushionEmergencyThreshold: number; // default 5%
   favorSmallPlayers: boolean; // default true
+  warmupRounds?: number; // default 6 (early session pacing rounds)
 }
 
 export interface Rolling12hStats {

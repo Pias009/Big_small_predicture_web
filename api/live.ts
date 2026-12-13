@@ -24,9 +24,12 @@ import { getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from '../src/engine/wing
 import {
   DEFAULT_HOUSE_RISK_SETTINGS,
   initialRolling12hStats,
+  prunePlayerSessions,
   resolveRiskOptimizedDigit,
   update12hRollingBankroll,
+  updatePlayerSessions,
   type HouseRiskSettings,
+  type PlayerSessionStats,
   type Rolling12hStats,
 } from '../src/engine/houseRiskEngine.js';
 
@@ -57,6 +60,39 @@ const K = {
   settings: 'live:settings',
   riskSettings: 'live:risk:settings',
   risk12h: 'live:risk:12h',
+  riskPlayers: 'live:risk:players',
+  riskApplied: (roundId: string) => `live:risk:applied:${roundId}`,
+};
+
+const readRiskState = async (kv: KV): Promise<{
+  riskSettings: HouseRiskSettings;
+  stats12h: Rolling12hStats;
+  playerSessions: Map<string, PlayerSessionStats>;
+}> => {
+  let riskSettings: HouseRiskSettings = DEFAULT_HOUSE_RISK_SETTINGS;
+  let stats12h: Rolling12hStats = initialRolling12hStats();
+  const playerSessions = new Map<string, PlayerSessionStats>();
+
+  const [rawSettings, raw12h, rawPlayers] = await Promise.all([
+    kv.get(K.riskSettings).catch(() => null),
+    kv.get(K.risk12h).catch(() => null),
+    kv.get(K.riskPlayers).catch(() => null),
+  ]);
+
+  try {
+    if (rawSettings) riskSettings = { ...DEFAULT_HOUSE_RISK_SETTINGS, ...JSON.parse(rawSettings) };
+  } catch {}
+  try {
+    if (raw12h) stats12h = { ...initialRolling12hStats(), ...JSON.parse(raw12h) };
+  } catch {}
+  try {
+    if (rawPlayers) {
+      const parsed = JSON.parse(rawPlayers) as Record<string, PlayerSessionStats>;
+      for (const [uid, st] of Object.entries(parsed)) playerSessions.set(uid, st);
+    }
+  } catch {}
+
+  return { riskSettings, stats12h, playerSessions };
 };
 
 const DEFAULT_SETTINGS: TableSettings = { paused: {}, maxStake: null, payoutCap: null };
@@ -206,33 +242,31 @@ export const resolveRoundDigit = async (
   let resolvedDigit = natural;
   let settledBy: 'algorithm' | 'admin_override' = 'algorithm';
 
-  // Read risk settings & 12h rolling stats from KV
-  let riskSettings: HouseRiskSettings = DEFAULT_HOUSE_RISK_SETTINGS;
-  try {
-    const raw = await kv.get(K.riskSettings);
-    if (raw) riskSettings = { ...DEFAULT_HOUSE_RISK_SETTINGS, ...JSON.parse(raw) };
-  } catch {}
-
-  let stats12h: Rolling12hStats = initialRolling12hStats();
-  try {
-    const raw = await kv.get(K.risk12h);
-    if (raw) stats12h = { ...initialRolling12hStats(), ...JSON.parse(raw) };
-  } catch {}
-
   if (bets.length > 0) {
+    const { riskSettings, stats12h, playerSessions } = await readRiskState(kv);
+    const minimalBets = bets.map((b) => ({ userId: b.userId, choice: b.choice, amount: b.amount }));
     const riskResult = resolveRiskOptimizedDigit(
-      bets.map((b) => ({ userId: b.userId, choice: b.choice, amount: b.amount })),
+      minimalBets,
       natural,
       riskSettings,
-      stats12h
+      stats12h,
+      undefined,
+      playerSessions,
+      roundId
     );
     resolvedDigit = riskResult.digit;
     settledBy = riskResult.settledBy;
 
-    // Update 12-hour rolling cushion & profit state
-    const pool = bets.reduce((s, b) => s + b.amount, 0);
-    const updated12h = update12hRollingBankroll(stats12h, pool, riskResult.houseProfit, Date.now(), riskSettings);
-    await kv.set(K.risk12h, JSON.stringify(updated12h)).catch(() => {});
+    // Apply rolling 12h bankroll & player session updates strictly once per round
+    if (await kv.setnx(K.riskApplied(roundId), '1', SETTLED_TTL_SECONDS)) {
+      const pool = bets.reduce((s, b) => s + b.amount, 0);
+      const updated12h = update12hRollingBankroll(stats12h, pool, riskResult.houseProfit, Date.now(), riskSettings);
+      updatePlayerSessions(playerSessions, minimalBets, resolvedDigit);
+      await Promise.all([
+        kv.set(K.risk12h, JSON.stringify(updated12h)).catch(() => {}),
+        kv.set(K.riskPlayers, JSON.stringify(prunePlayerSessions(playerSessions))).catch(() => {}),
+      ]);
+    }
   }
 
   await kv.set(K.roundDigit(roundId), String(resolvedDigit), SETTLED_TTL_SECONDS);
@@ -448,20 +482,24 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
   const liabilitySmall = Math.max(...payouts.slice(0, 5));
   const pool = board.totals.amount;
 
-  // Algorithmic optimal outcome (highest net profit / lowest payout for house)
-  let bestDigit = 0;
-  let minPayout = payouts[0];
-  for (let d = 1; d < 10; d++) {
-    if (payouts[d] < minPayout) {
-      minPayout = payouts[d];
-      bestDigit = d;
-    }
-  }
-  const algoChoice: 'BIG' | 'SMALL' = bestDigit >= 5 ? 'BIG' : 'SMALL';
-  const algoProfit = Math.round((pool - minPayout) * 100) / 100;
-
   const settings = await readSettings(kv);
   const activeOverride = overrideRaw ? JSON.parse(overrideRaw) : null;
+  const { riskSettings, stats12h, playerSessions } = await readRiskState(kv);
+
+  const naturalCurrent = drawDigit(drawSecret(), interval, p.start);
+  const riskSuggestion = resolveRiskOptimizedDigit(
+    bets.map((b) => ({ userId: b.userId, choice: b.choice, amount: b.amount })),
+    naturalCurrent,
+    riskSettings,
+    stats12h,
+    activeOverride ? { digit: activeOverride.digit, choice: activeOverride.choice } : undefined,
+    playerSessions,
+    p.id
+  );
+  const bestDigit = riskSuggestion.digit;
+  const minPayout = Math.round(riskSuggestion.payout * 100) / 100;
+  const algoChoice: 'BIG' | 'SMALL' = bestDigit >= 5 ? 'BIG' : 'SMALL';
+  const algoProfit = Math.round(riskSuggestion.houseProfit * 100) / 100;
   const audit = audits
     .flat()
     .map((r) => {
@@ -479,18 +517,6 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
   const netProfitTotal = (Number(profit) || 0) / 100;
   const dailyProfit = profitDay != null ? (Number(profitDay) || 0) / 100 : (auditDayProfit > 0 ? auditDayProfit : netProfitTotal);
   const monthlyProfit = profitMonth != null ? (Number(profitMonth) || 0) / 100 : (auditMonthProfit > 0 ? auditMonthProfit : netProfitTotal);
-
-  let riskSettings: HouseRiskSettings = DEFAULT_HOUSE_RISK_SETTINGS;
-  try {
-    const raw = await kv.get(K.riskSettings);
-    if (raw) riskSettings = { ...DEFAULT_HOUSE_RISK_SETTINGS, ...JSON.parse(raw) };
-  } catch {}
-
-  let stats12h: Rolling12hStats = initialRolling12hStats();
-  try {
-    const raw = await kv.get(K.risk12h);
-    if (raw) stats12h = { ...initialRolling12hStats(), ...JSON.parse(raw) };
-  } catch {}
 
   return ok({
     storage: kind,
