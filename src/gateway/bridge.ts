@@ -2,7 +2,7 @@ import { getStore, type KV } from '../../api/_store.js';
 import { credit as walletCredit, balanceOf } from '../../api/_wallet.js';
 import { bumpStat, getProfile, track } from '../../api/_users.js';
 import { emitDepositEvent, type DepositRequest } from '../../api/deposit.js';
-import { readReferralConfig } from '../../api/referral.js';
+import { applyFirstDepositBonus } from '../../api/referral.js';
 import { getGatewayIO } from './socket.js';
 
 let engineSyncCallback: ((userId: string, balance: number) => void) | null = null;
@@ -76,91 +76,10 @@ export async function syncBalanceToSiteWallet(
       console.warn('Could not update legacy deposit request in KV:', err);
     }
 
-    // 5. Dual-Sided Affiliate Deposit Bonus
+    // 5. Referral bonus on the player's first deposit
     try {
-      const refConfig = await readReferralConfig(kv);
-      if (refConfig.bonusEnabled && amount >= refConfig.minDepositForBonus) {
-        const bonusKey = `ref:depbonused:${userId}`;
-        if (await kv.setnx(bonusKey, '1')) {
-          let inviterId: string | null = null;
-          const userProf = await getProfile(kv, userId);
-          if (userProf?.referredBy) {
-            inviterId = userProf.referredBy;
-          } else {
-            const memRaw = await kv.get(`ref:m:${userId}`);
-            const mem = memRaw ? JSON.parse(memRaw) : null;
-            if (mem?.referredBy) inviterId = mem.referredBy;
-          }
-
-          if (inviterId && inviterId !== userId) {
-            const inviterProf = await getProfile(kv, inviterId);
-            const inviterMemRaw = await kv.get(`ref:m:${inviterId}`);
-            const inviterMem = inviterMemRaw ? JSON.parse(inviterMemRaw) : null;
-            const inviterName = inviterProf?.username || inviterMem?.username || 'Referrer';
-            const username = userProf?.username || matchedLegacyReq?.username || 'Player';
-
-            // 1) Referee bonus
-            if (refConfig.refereeBonus > 0) {
-              await walletCredit(
-                kv,
-                userId,
-                refConfig.refereeBonus,
-                'referral_deposit_bonus',
-                depositId || cleanTrx,
-                `Deposit bonus ৳${refConfig.refereeBonus} (Deposit ৳${amount})`
-              );
-              await kv.incrby(`ref:p:${userId}`, refConfig.refereeBonus);
-              await kv.incrby(`dep:p:${userId}`, refConfig.refereeBonus);
-              await kv.rpush(
-                `ref:rw:${userId}`,
-                JSON.stringify({
-                  amount: refConfig.refereeBonus,
-                  kind: 'welcome',
-                  from: inviterName,
-                  at: new Date().toISOString(),
-                })
-              );
-              await track(
-                kv,
-                userId,
-                username,
-                'referral',
-                `First deposit bonus ৳${refConfig.refereeBonus} (Deposit ৳${amount} via ${inviterName})`
-              );
-            }
-
-            // 2) Referrer commission
-            if (refConfig.referrerBonus > 0) {
-              await walletCredit(
-                kv,
-                inviterId,
-                refConfig.referrerBonus,
-                'referral_deposit_commission',
-                depositId || cleanTrx,
-                `Affiliate commission from ${username}'s deposit of ৳${amount}`
-              );
-              await kv.incrby(`ref:p:${inviterId}`, refConfig.referrerBonus);
-              await kv.incrby(`dep:p:${inviterId}`, refConfig.referrerBonus);
-              await kv.rpush(
-                `ref:rw:${inviterId}`,
-                JSON.stringify({
-                  amount: refConfig.referrerBonus,
-                  kind: 'invite',
-                  from: username,
-                  at: new Date().toISOString(),
-                })
-              );
-              await track(
-                kv,
-                inviterId,
-                inviterName,
-                'referral',
-                `Affiliate commission ৳${refConfig.referrerBonus} from ${username}'s ৳${amount} deposit`
-              );
-            }
-          }
-        }
-      }
+      const prof = await getProfile(kv, userId);
+      await applyFirstDepositBonus(kv, { userId, username: prof?.username || matchedLegacyReq?.username || 'Player', amount, ref: depositId || cleanTrx });
     } catch (refErr) {
       console.warn('Referral bonus processing error in gateway bridge:', refErr);
     }

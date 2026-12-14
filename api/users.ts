@@ -10,7 +10,7 @@
  *   GET  ?action=list              every player with totals and balance
  *   GET  ?action=user&id=          one player: profile, totals, ledger, footprints, accounts on the same IP
  *   GET  ?action=footprints        the activity feed
- *   GET  ?action=agents            agents with players, volume and commission
+ *   GET  ?action=agents            agents with login, domain, players, net loss and commission
  *   GET  ?action=risk              winners, shared IPs, blocked accounts, big balances
  *   POST ?action=update   { id, status?, blockReason?, role?, agentRate?, note? }
  *   POST ?action=adjust   { id, amount, note }   credit (+) or debit (-) the wallet
@@ -18,8 +18,11 @@
  */
 import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV } from './_store.js';
 import { authUser, balanceOf, balancesOf, credit, debit, ledgerFeed, ledgerOf } from './_wallet.js';
+import { getAccounts } from './_agents.js';
+import { inviteCodeOf } from './referral.js';
 import {
   accountsOnIp,
+  agentPlayersOf,
   allUserIds,
   footprintFeed,
   footprintsOf,
@@ -95,7 +98,9 @@ const userDetail = async (kv: KV, id: string): Promise<Result> => {
     accountsOnIp(kv, profile.lastIp),
     kv.lrange(`dep:u:${id}`, -50),
     kv.lrange(`wd:u:${id}`, -50),
-    referredBy(kv, id),
+    profile.role === 'agent'
+      ? agentPlayersOf(kv, id).then((ps) => ps.map((p) => ({ userId: p.userId, username: p.username, createdAt: p.createdAt, status: p.status })))
+      : referredBy(kv, id),
   ]);
   const others = await getProfiles(kv, sameIp.filter((x) => x !== id));
   const parse = <T>(rows: (string | null)[]) => rows.map((r) => (r ? (JSON.parse(r) as T) : null)).filter(Boolean);
@@ -128,14 +133,14 @@ const update = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
   if (input.role === 'player' || input.role === 'agent') next.role = input.role;
   if (input.agentRate !== undefined) {
     const rate = Number(input.agentRate);
-    if (!(rate >= 0 && rate <= 10)) return fail(400, 'Commission must be between 0% and 10% of stakes');
+    if (!(rate >= 0 && rate <= 100)) return fail(400, 'Commission must be between 0% and 100% of net loss');
     next.agentRate = Math.round(rate * 100) / 100;
   }
   if (input.note !== undefined) next.note = text(input.note, 500);
   await saveProfile(kv, next);
   if (next.status !== p.status) await track(kv, p.userId, p.username, next.status === 'blocked' ? 'blocked' : 'unblocked', next.blockReason || 'By admin');
   if (next.role !== p.role || next.agentRate !== p.agentRate) {
-    await track(kv, p.userId, p.username, 'role', next.role === 'agent' ? `Agent · ${next.agentRate}% commission` : 'Player');
+    await track(kv, p.userId, p.username, 'role', next.role === 'agent' ? `Agent · ${next.agentRate}% of net loss` : 'Player');
   }
   return ok({ user: next });
 };
@@ -156,16 +161,23 @@ const adjust = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
 const agents = async (kv: KV) => {
   const profiles = (await getProfiles(kv, await allUserIds(kv))).filter((p) => p.role === 'agent');
   const ids = profiles.map((p) => p.userId);
-  const [vol, due, paid, players] = await Promise.all([
+  const [vol, loss, due, paid, players, accounts, codes] = await Promise.all([
     kv.mget(ids.map(U.agentVolume)),
+    kv.mget(ids.map(U.agentLoss)),
     kv.mget(ids.map(U.agentDue)),
     kv.mget(ids.map(U.agentPaid)),
-    Promise.all(ids.map((id) => kv.lrange(`ref:inv:${id}`))),
+    Promise.all(ids.map((id) => agentPlayersOf(kv, id))),
+    getAccounts(kv, ids),
+    Promise.all(ids.map((id) => inviteCodeOf(kv, id))),
   ]);
   return profiles.map((p, i) => ({
     ...p,
+    email: accounts[i]?.email ?? '',
+    domain: accounts[i]?.domain ?? '',
+    code: codes[i],
     players: players[i].length,
     volume: (Number(vol[i]) || 0) / 100,
+    loss: (Number(loss[i]) || 0) / 100,
     due: (Number(due[i]) || 0) / 100,
     paid: (Number(paid[i]) || 0) / 100,
   }));
@@ -174,8 +186,11 @@ const agents = async (kv: KV) => {
 const payAgent = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
   const p = await getProfile(kv, String(input.id ?? ''));
   if (!p || p.role !== 'agent') return fail(404, 'Agent not found');
-  const due = Number(await kv.getdel(U.agentDue(p.userId))) || 0;
+  // Take only what is owed now; bets settling meanwhile keep adding to the balance, and a negative
+  // balance (players ahead) carries over until their losses cover it
+  const due = Number(await kv.get(U.agentDue(p.userId))) || 0;
   if (due <= 0) return fail(409, 'No commission is due');
+  await kv.incrby(U.agentDue(p.userId), -due);
   const amount = due / 100;
   await kv.incrby(U.agentPaid(p.userId), due);
   const balance = await credit(kv, p.userId, amount, 'commission', 'agent', 'Agent commission');

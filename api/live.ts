@@ -17,7 +17,7 @@
  */
 import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV } from './_store.js';
 import { authUser, balanceOf, credit, debit } from './_wallet.js';
-import { accrueAgent, bumpStat, getProfile, track, U } from './_users.js';
+import { accrueAgent, bumpStat, getProfile, track, U, type UserProfile } from './_users.js';
 import { drawDigit, drawSecret } from './draw.js';
 import { maskName, payoutFor, summarize, type LiveBet, type LiveBoard, type StoredBet, type TableSettings } from '../src/live/board.js';
 import { getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from '../src/engine/wingo.js';
@@ -322,12 +322,17 @@ const settle = async (
   if (!bets.length) return;
   const roundId = `${interval}-${startMs}`;
   if (!(await kv.setnx(K.settled(roundId), '1', SETTLED_TTL_SECONDS))) return;
+  const players = new Map<string, UserProfile | null>();
   for (const b of bets) {
     const won = payoutFor([b], digit);
     if (won > 0) {
       await credit(kv, b.userId, won, 'win', roundId, `${b.choice} on ${digit}`);
       await bumpStat(kv, b.userId, 'won', Math.round(won * 100));
     }
+    // The agent's share is booked on the result, so it follows what the player actually lost
+    if (!players.has(b.userId)) players.set(b.userId, await getProfile(kv, b.userId));
+    const player = players.get(b.userId);
+    if (player) await accrueAgent(kv, player, Math.round(b.amount * 100), Math.round(won * 100));
   }
   const totals = summarize(bets);
   const paidOut = payoutFor(bets, digit);
@@ -490,7 +495,6 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
     kv.del(K.board(p.id)),
     bumpStat(kv, userId, 'bets', 1),
     bumpStat(kv, userId, 'staked', stake),
-    profile ? accrueAgent(kv, profile, stake) : null,
     track(kv, userId, name, 'bet', `${choice} ৳${amount} · ${interval}s`, meta),
   ]);
   // Pay this player's earlier rounds now rather than on the next poll

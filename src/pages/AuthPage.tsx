@@ -88,8 +88,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
             !stale &&
             setInviter({
               name: r.inviter,
-              welcome: r.config?.refereeBonus ?? r.bonuses.welcome ?? 150,
-              minDeposit: r.config?.minDepositForBonus ?? 500,
+              welcome: r.config?.refereeBonus ?? r.bonuses.welcome ?? 50,
+              minDeposit: r.config?.minDepositForBonus ?? 0,
             })
         )
         .catch((err) => !stale && err instanceof ReferralError && err.status === 404 && setErrors((e) => ({ ...e, invite: 'Invite code not found' })));
@@ -278,7 +278,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode, onSwitchMode, onBack, 
               />
               {inviter && (
                 <p className="mt-1.5 text-sm font-medium text-green-400">
-                  Invited by {inviter.name} · Deposit {money(inviter.minDeposit, 0)} to get a {money(inviter.welcome, 0)} bonus!
+                  Invited by {inviter.name} · Get a {money(inviter.welcome, 0)} bonus on your first deposit
+                  {inviter.minDeposit > 0 ? ` of ${money(inviter.minDeposit, 0)} or more` : ''}!
                 </p>
               )}
             </Field>

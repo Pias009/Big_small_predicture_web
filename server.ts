@@ -13,6 +13,7 @@ import { handleReferral } from './api/referral.ts';
 import { handleLive, onLiveEvent } from './api/live.ts';
 import { handleDeposit, onDepositEvent } from './api/deposit.ts';
 import { handleUsers } from './api/users.ts';
+import { handleAgent } from './api/agent.ts';
 import { metaFrom, type ClientMeta } from './api/_store.ts';
 import { registerGatewaySocketServer } from './src/gateway/socket.ts';
 import { gatewayRouter } from './src/gateway/routes.ts';
@@ -100,6 +101,7 @@ app.all('/api/referral', route(handleReferral)); // invite codes and referral bo
 app.all('/api/live', route(handleLive)); // shared live table: bets, pools, players online
 app.all('/api/deposit', route(handleDeposit)); // payment numbers, deposits and withdrawals
 app.all('/api/users', route(handleUsers)); // wallets, footprints and the admin's player controls
+app.all('/api/agent', route(handleAgent)); // agent logins, domains and their players' commission
 
 // WebSocket Connection Management
 io.on('connection', (socket) => {

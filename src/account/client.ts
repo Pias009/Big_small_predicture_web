@@ -112,8 +112,15 @@ export interface UserDetail {
 }
 
 export interface Agent extends Omit<AdminUser, 'stats' | 'balance' | 'net'> {
+  /** Login email; '' for a player promoted from Users who hasn't been given a login yet. */
+  email: string;
+  domain: string;
+  code: string | null;
   players: number;
+  /** Stakes of their players' settled bets. */
   volume: number;
+  /** Their players' net loss (stakes minus winnings); negative when the players are ahead. */
+  loss: number;
   due: number;
   paid: number;
 }

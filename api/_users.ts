@@ -20,10 +20,15 @@ export interface UserProfile {
   status: UserStatus;
   blockReason: string;
   role: UserRole;
-  /** Agent commission, percent of their players' stakes. */
+  /** Agent commission, percent of their players' net losses (stakes minus winnings). */
   agentRate: number;
   /** The player whose invite code they joined with. */
   referredBy: string | null;
+  /**
+   * The agent this player belongs to: the agent whose code or domain they joined with, or the
+   * agent of the player who invited them. Missing on records made before agents owned players.
+   */
+  agentId?: string | null;
   /** Admin-only note. */
   note: string;
 }
@@ -74,7 +79,14 @@ export const U = {
   agentVolume: (id: string) => `agt:vol:${id}`,
   agentDue: (id: string) => `agt:due:${id}`,
   agentPaid: (id: string) => `agt:paid:${id}`,
+  /** Net loss of the agent's players, in cents (negative when they are ahead). */
+  agentLoss: (id: string) => `agt:loss:${id}`,
+  /** Players who belong to the agent, including ones invited by the agent's own players. */
+  agentPlayers: (id: string) => `agt:pl:${id}`,
 };
+
+/** Share of their players' net losses a new agent earns, in percent. */
+export const DEFAULT_AGENT_RATE = 75;
 
 const parse = <T>(raw: string | null | undefined): T | null => {
   if (!raw) return null;
@@ -116,7 +128,7 @@ export const touchProfile = async (kv: KV, input: { userId: string; username: st
     if (meta.ip !== existing.lastIp) await rememberIp(kv, input.userId, meta.ip);
     return { profile: next, created: false, previous: existing };
   }
-  const member = parse<{ referredBy?: string | null }>(await kv.get(`ref:m:${input.userId}`));
+  const member = parse<{ referredBy?: string | null; agentId?: string | null }>(await kv.get(`ref:m:${input.userId}`));
   const profile: UserProfile = {
     userId: input.userId,
     username: input.username,
@@ -131,6 +143,7 @@ export const touchProfile = async (kv: KV, input: { userId: string; username: st
     role: 'player',
     agentRate: 0,
     referredBy: member?.referredBy ?? null,
+    agentId: member?.agentId ?? null,
     note: '',
   };
   // Only the first writer adds the account to the list
@@ -190,11 +203,29 @@ export const statsOf = async (kv: KV, userIds: string[]): Promise<UserStats[]> =
 
 export const allUserIds = (kv: KV) => kv.lrange(U.all);
 
-/** Book an agent's commission on one of their players' stakes. */
-export const accrueAgent = async (kv: KV, player: UserProfile, stakeCents: number) => {
-  if (!player.referredBy) return;
-  const agent = await getProfile(kv, player.referredBy);
+/** The agent a player belongs to, falling back to a direct agent invite on older records. */
+export const agentIdOf = (p: UserProfile) => p.agentId || p.referredBy || null;
+
+/**
+ * Book an agent's share of one settled bet: `rate`% of what the player lost on it. A winning bet
+ * lowers what the agent is owed by the same share, so commission follows the players' net loss.
+ */
+export const accrueAgent = async (kv: KV, player: UserProfile, stakeCents: number, payoutCents: number) => {
+  const agentId = agentIdOf(player);
+  if (!agentId || agentId === player.userId) return;
+  const agent = await getProfile(kv, agentId);
   if (!agent || agent.role !== 'agent' || agent.status !== 'active' || !(agent.agentRate > 0)) return;
-  await kv.incrby(U.agentVolume(agent.userId), stakeCents);
-  await kv.incrby(U.agentDue(agent.userId), Math.floor((stakeCents * agent.agentRate) / 100));
+  const net = stakeCents - payoutCents;
+  await kv.incrby(U.agentVolume(agentId), stakeCents);
+  if (!net) return;
+  await kv.incrby(U.agentLoss(agentId), net);
+  const share = Math.trunc((net * agent.agentRate) / 100);
+  if (share) await kv.incrby(U.agentDue(agentId), share);
+};
+
+/** Players who belong to this agent: those who joined with the agent's code or domain, and the players they invited. */
+export const agentPlayersOf = async (kv: KV, agentId: string) => {
+  const [own, direct] = await Promise.all([kv.lrange(U.agentPlayers(agentId)), kv.lrange(`ref:inv:${agentId}`)]);
+  const ids = [...new Set([...own, ...direct])].filter((x) => x !== agentId);
+  return (await getProfiles(kv, ids)).filter((p) => agentIdOf(p) === agentId);
 };

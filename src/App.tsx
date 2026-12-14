@@ -19,6 +19,8 @@ import type {
 } from './types/game';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminApp } from './admin/AdminApp';
+import { AgentApp } from './agent/AgentApp';
+import { agentApi } from './agent/client';
 import { connectGame, LocalSocket, type GameSocket } from './engine/localSocket';
 import { liveApi, storedAdminKey, type LiveAdminData } from './live/client';
 import { maskName, summarize, type LiveBoard } from './live/board';
@@ -50,7 +52,7 @@ const NOTICE =
 
 /* ------------------------------------------------------------------ routing */
 
-type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'invite' | 'admin';
+type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'invite' | 'admin' | 'agent';
 const PROTECTED: Route[] = ['wingo', 'account', 'invite'];
 
 /** Fallback poll interval when the game runs without an active Socket.IO push channel. */
@@ -100,8 +102,15 @@ const parseHash = (): { route: Route; next?: Route } => {
     promotion: 'promotion',
     invite: 'invite',
     admin: 'admin',
+    agent: 'agent',
   };
-  const targetRoute = map[path] ?? (path.startsWith('admin') || window.location.pathname.startsWith('/admin') ? 'admin' : 'home');
+  const targetRoute =
+    map[path] ??
+    (path.startsWith('admin') || window.location.pathname.startsWith('/admin')
+      ? 'admin'
+      : path.startsWith('agent') || window.location.pathname.startsWith('/agent')
+        ? 'agent'
+        : 'home');
   // If an invite ref is present in URL and visitor landed on home, direct to register
   const finalRoute = ref && targetRoute === 'home' ? 'register' : targetRoute;
   return { route: finalRoute, next: next ?? undefined };
@@ -195,6 +204,25 @@ export default function App() {
   useEffect(() => {
     if (PROTECTED.includes(route) && !session) go('login', route);
   }, [route, session]);
+
+  /* ---------------- agent domains: whoever signs up on an agent's domain joins that agent */
+  const [domainRef, setDomainRef] = useState('');
+  useEffect(() => {
+    const host = window.location.hostname;
+    if (pendingRef.get() || !host || host === 'localhost' || /^[\d.]+$/.test(host)) return;
+    let stale = false;
+    agentApi
+      .domain(host)
+      .then((r) => {
+        if (stale || pendingRef.get()) return;
+        pendingRef.set(r.code);
+        setDomainRef(r.code);
+      })
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, []);
 
   /* ---------------- game connection */
   const bindAccount = useCallback((socket: GameSocket | null, s: Session | null) => {
@@ -773,6 +801,9 @@ export default function App() {
   const navTab: NavTab | null = route === 'home' || route === 'activity' || route === 'promotion' || route === 'account' ? (route as NavTab) : null;
   const recent30 = (history[30] || []).map((r) => r.winning_digit ?? 0);
 
+  /* ---------------- agent panel */
+  if (route === 'agent') return <AgentApp />;
+
   /* ---------------- admin console */
   if (route === 'admin') {
     const handleForceOutcome = async (payload: {
@@ -977,7 +1008,7 @@ export default function App() {
           onBack={() => (window.history.length > 1 ? window.history.back() : go('home'))}
           onAuthed={onAuthed}
           onForgot={() => setForgotOpen(true)}
-          initialInvite={pendingRef.get()}
+          initialInvite={pendingRef.get() || domainRef}
         />
       )}
 

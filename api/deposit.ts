@@ -28,7 +28,7 @@ import { randomUUID } from 'node:crypto';
 import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV, type StorageKind } from './_store.js';
 import { authUser, balancesOf, credit as walletCredit, debit as walletDebit } from './_wallet.js';
 import { bumpStat, getProfile, statsOf, track } from './_users.js';
-import { readReferralConfig } from './referral.js';
+import { applyFirstDepositBonus, readReferralConfig } from './referral.js';
 import { reconcileUserClaim } from '../src/gateway/reconciliation.js';
 
 /** Smallest and largest deposit, in taka. */
@@ -289,7 +289,7 @@ const myRequests = async (kv: KV, userId: string) => (await readRequests(kv, awa
 const readWithdrawals = async (kv: KV, ids: string[]) =>
   (await kv.mget(ids.map(K.withdrawal))).map((raw) => parse<WithdrawRequest>(raw)).filter((x): x is WithdrawRequest => !!x);
 
-const myWithdrawals = async (kv: KV, userId: string) => (await readWithdrawals(kv, await kv.lrange(K.myWithdrawals(userId), -20))).reverse();
+export const myWithdrawals = async (kv: KV, userId: string) => (await readWithdrawals(kv, await kv.lrange(K.myWithdrawals(userId), -20))).reverse();
 
 const mine = async (kv: KV, userId: string) => {
   const [stats] = await statsOf(kv, [userId]);
@@ -426,90 +426,9 @@ const review = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
     await kv.incrby(K.pending(req.userId), credit);
     await track(kv, req.userId, req.username, 'deposit_approved', `${req.method} ৳${credit} credited · TrxID ${req.trxId}`);
 
-    // --- Affiliate Dual-Sided Deposit Bonus ---
+    // Referral bonus on the player's first deposit (welcome bonus, and the inviter's bonus)
     try {
-      const refConfig = await readReferralConfig(kv);
-      if (refConfig.bonusEnabled && credit >= refConfig.minDepositForBonus) {
-        const bonusKey = `ref:depbonused:${req.userId}`;
-        if (await kv.setnx(bonusKey, '1')) {
-          let inviterId: string | null = null;
-          const userProf = await getProfile(kv, req.userId);
-          if (userProf?.referredBy) {
-            inviterId = userProf.referredBy;
-          } else {
-            const memRaw = await kv.get(`ref:m:${req.userId}`);
-            const mem = memRaw ? parse<{ referredBy?: string | null }>(memRaw) : null;
-            if (mem?.referredBy) inviterId = mem.referredBy;
-          }
-
-          if (inviterId && inviterId !== req.userId) {
-            const inviterProf = await getProfile(kv, inviterId);
-            const inviterMemRaw = await kv.get(`ref:m:${inviterId}`);
-            const inviterMem = inviterMemRaw ? parse<{ username?: string }>(inviterMemRaw) : null;
-            const inviterName = inviterProf?.username || inviterMem?.username || 'Referrer';
-
-            // 1) Referee bonus (the user who deposited min amount)
-            if (refConfig.refereeBonus > 0) {
-              await walletCredit(
-                kv,
-                req.userId,
-                refConfig.refereeBonus,
-                'referral_deposit_bonus',
-                req.id,
-                `Deposit bonus ৳${refConfig.refereeBonus} (Deposit ৳${credit})`
-              );
-              await kv.incrby(`ref:p:${req.userId}`, refConfig.refereeBonus);
-              await kv.incrby(K.pending(req.userId), refConfig.refereeBonus);
-              await kv.rpush(
-                `ref:rw:${req.userId}`,
-                JSON.stringify({
-                  amount: refConfig.refereeBonus,
-                  kind: 'welcome',
-                  from: inviterName,
-                  at: new Date().toISOString(),
-                })
-              );
-              await track(
-                kv,
-                req.userId,
-                req.username,
-                'referral',
-                `First deposit bonus ৳${refConfig.refereeBonus} (Deposit ৳${credit} via ${inviterName})`
-              );
-            }
-
-            // 2) Referrer commission (the user who invited them)
-            if (refConfig.referrerBonus > 0) {
-              await walletCredit(
-                kv,
-                inviterId,
-                refConfig.referrerBonus,
-                'referral_deposit_commission',
-                req.id,
-                `Affiliate commission from ${req.username}'s deposit of ৳${credit}`
-              );
-              await kv.incrby(`ref:p:${inviterId}`, refConfig.referrerBonus);
-              await kv.incrby(K.pending(inviterId), refConfig.referrerBonus);
-              await kv.rpush(
-                `ref:rw:${inviterId}`,
-                JSON.stringify({
-                  amount: refConfig.referrerBonus,
-                  kind: 'invite',
-                  from: req.username,
-                  at: new Date().toISOString(),
-                })
-              );
-              await track(
-                kv,
-                inviterId,
-                inviterName,
-                'referral',
-                `Affiliate commission ৳${refConfig.referrerBonus} from ${req.username}'s ৳${credit} deposit`
-              );
-            }
-          }
-        }
-      }
+      await applyFirstDepositBonus(kv, { userId: req.userId, username: req.username, amount: credit, ref: req.id });
     } catch (bonusErr) {
       console.error('[deposit referral bonus error]', bonusErr);
     }
@@ -522,7 +441,10 @@ const review = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
   return ok({ request: done });
 };
 
-const withdraw = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta): Promise<Result> => {
+/** Also used by agents (api/agent.ts), whose `userId` comes from their session. */
+export const WITHDRAW_LIMITS = { min: MIN_WITHDRAW, max: MAX_WITHDRAW };
+
+export const requestWithdrawal = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta): Promise<Result> => {
   const userId = input.userId as string;
   const username = text(input.username, 24);
   if (!username) return fail(400, 'Missing username');
@@ -674,7 +596,7 @@ export async function handleDeposit(
       const userId = input.userId as string;
       if (action === 'request' || action === 'withdraw') {
         if ((await getProfile(kv, userId))?.status === 'blocked') return fail(403, 'Your account is suspended. Please contact customer service.');
-        return action === 'request' ? request(kv, input, meta) : withdraw(kv, input, meta);
+        return action === 'request' ? request(kv, input, meta) : requestWithdrawal(kv, input, meta);
       }
       if (action === 'mine') return ok(await mine(kv, userId));
       const amount = Number(await kv.getdel(K.pending(userId))) || 0;

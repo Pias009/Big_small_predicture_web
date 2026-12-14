@@ -18,9 +18,9 @@ export const AffiliatePanel: React.FC = () => {
   const [query, setQuery] = useState('');
 
   // Referral & Turnover Configuration State
-  const [minDeposit, setMinDeposit] = useState('500');
-  const [refereeBonus, setRefereeBonus] = useState('150');
-  const [referrerBonus, setReferrerBonus] = useState('150');
+  const [minDeposit, setMinDeposit] = useState('0');
+  const [refereeBonus, setRefereeBonus] = useState('50');
+  const [referrerBonus, setReferrerBonus] = useState('40');
   const [turnoverMult, setTurnoverMult] = useState('1.0');
   const [bonusEnabled, setBonusEnabled] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -72,7 +72,7 @@ export const AffiliatePanel: React.FC = () => {
     try {
       const res = await referralApi.saveConfig(
         {
-          minDepositForBonus: Math.max(1, Number(minDeposit) || 500),
+          minDepositForBonus: Math.max(0, Number(minDeposit) || 0),
           refereeBonus: Math.max(0, Number(refereeBonus) || 0),
           referrerBonus: Math.max(0, Number(referrerBonus) || 0),
           turnoverMultiplier: Math.max(0, Number(turnoverMult) || 1.0),
@@ -114,7 +114,7 @@ export const AffiliatePanel: React.FC = () => {
             <h3 className="text-sm font-bold uppercase tracking-wider text-slate-200">Affiliates &amp; referrals</h3>
             <p className="text-xs text-slate-400">
               {data?.config
-                ? `Deposit ৳${data.config.minDepositForBonus} gets ৳${data.config.refereeBonus} bonus · Inviter gets ৳${data.config.referrerBonus} · Turnover: ${data.config.turnoverMultiplier}x`
+                ? `First deposit${data.config.minDepositForBonus > 0 ? ` of ৳${data.config.minDepositForBonus}+` : ''} gets ৳${data.config.refereeBonus} bonus · Inviter gets ৳${data.config.referrerBonus} (agents earn commission instead) · Turnover: ${data.config.turnoverMultiplier}x`
                 : 'Invite codes, dual-sided deposit bonuses & turnover controls'}
             </p>
           </div>
@@ -181,17 +181,17 @@ export const AffiliatePanel: React.FC = () => {
         <form onSubmit={handleSaveConfig} className="space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <label className="block space-y-1">
-              <span className="text-xs font-semibold text-slate-400">Min Deposit for Bonus (৳)</span>
+              <span className="text-xs font-semibold text-slate-400">Min First Deposit for Bonus (৳)</span>
               <input
                 type="number"
-                min="1"
+                min="0"
                 step="1"
                 value={minDeposit}
                 onChange={(e) => setMinDeposit(e.target.value)}
-                placeholder="500"
+                placeholder="0"
                 className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm font-bold text-slate-100 outline-none focus:border-amber-400"
               />
-              <span className="block text-[10px] text-slate-500">e.g. ৳500 deposit activates bonus</span>
+              <span className="block text-[10px] text-slate-500">Only the first deposit counts · 0 = any amount</span>
             </label>
 
             <label className="block space-y-1">
@@ -202,7 +202,7 @@ export const AffiliatePanel: React.FC = () => {
                 step="1"
                 value={refereeBonus}
                 onChange={(e) => setRefereeBonus(e.target.value)}
-                placeholder="150"
+                placeholder="50"
                 className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm font-bold text-emerald-400 outline-none focus:border-amber-400"
               />
               <span className="block text-[10px] text-slate-500">Bonus credited to depositor</span>
@@ -216,7 +216,7 @@ export const AffiliatePanel: React.FC = () => {
                 step="1"
                 value={referrerBonus}
                 onChange={(e) => setReferrerBonus(e.target.value)}
-                placeholder="150"
+                placeholder="40"
                 className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 text-sm font-bold text-fuchsia-400 outline-none focus:border-amber-400"
               />
               <span className="block text-[10px] text-slate-500">Commission credited to inviter</span>

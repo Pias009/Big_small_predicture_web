@@ -492,8 +492,8 @@ const AdjustDialog: React.FC<{ open: boolean; onClose: () => void; user: AdminUs
 };
 
 const AgentDialog: React.FC<{ open: boolean; onClose: () => void; user: AdminUser }> = ({ open, onClose, user }) => {
-  const [rate, setRate] = useState(String(user.agentRate || 1));
-  useEffect(() => setRate(String(user.agentRate || 1)), [open, user.agentRate]);
+  const [rate, setRate] = useState(String(user.agentRate || 75));
+  useEffect(() => setRate(String(user.agentRate || 75)), [open, user.agentRate]);
   const isAgent = user.role === 'agent';
   return (
     <ActionDialog
@@ -502,12 +502,13 @@ const AgentDialog: React.FC<{ open: boolean; onClose: () => void; user: AdminUse
       title={isAgent ? `Agent settings · ${user.username}` : `Make ${user.username} an agent`}
       submitLabel={isAgent ? 'Save' : 'Make agent'}
       run={(k) => adminUsersApi.update({ id: user.userId, role: 'agent', agentRate: Number(rate) }, k)}
-      disabled={!(Number(rate) >= 0 && Number(rate) <= 10)}
+      disabled={!(rate !== '' && Number(rate) >= 0 && Number(rate) <= 100)}
     >
       <p className="text-sm text-slate-400">
-        Agents earn a share of every stake placed by players who joined with their invite code. Commission builds up until you pay it from the Agents page.
+        Agents earn a share of the net loss (stakes minus winnings) of players who joined with their invite code or domain, and of the players those
+        players invite. Commission builds up until you pay it from the Agents page, where you can also give the agent a login and a domain.
       </p>
-      <Field label="Commission (% of their players' stakes, 0–10)">
+      <Field label="Commission (% of their players' net loss, 0–100)">
         <input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value.replace(/[^\d.]/g, '').slice(0, 5))} className={inputCls} />
       </Field>
     </ActionDialog>
