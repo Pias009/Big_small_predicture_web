@@ -16,6 +16,14 @@
     {
       "source": "/api/v1/deposits/:path*",
       "destination": "/api/gateway?endpoint=/api/v1/deposits/:path*"
+    },
+    {
+      "source": "/admin/:path*",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/agent/:path*",
+      "destination": "/index.html"
     }
   ]
 }
