@@ -157,9 +157,12 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
     <li className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <button onClick={() => onUser(w.userId)} className="font-semibold text-white hover:text-amber-300">
-            {w.username}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => onUser(w.userId)} className="font-semibold text-white hover:text-amber-300">
+              {w.username}
+            </button>
+            {(w.userRole === 'agent' || p?.role === 'agent') && <Badge tone="blue">Agent Payout</Badge>}
+          </div>
           <p className="text-xs text-slate-500">{when(w.createdAt)}</p>
         </div>
         <p className="text-xl font-bold tabular-nums text-rose-300">{tk(w.amount)}</p>
@@ -237,6 +240,7 @@ export const RequestsPage: React.FC<{ onUser: (id: string) => void }> = ({ onUse
   const { data, error, loading, reload } = useAdmin(depositApi.admin, 4_000);
   const [kind, setKind] = useState<'deposits' | 'withdrawals'>('deposits');
   const [show, setShow] = useState<'pending' | 'done'>('pending');
+  const [who, setWho] = useState<'all' | 'players' | 'agents'>('all');
   const [alertNote, setAlertNote] = useState<string | null>(null);
 
   // Instant notification and reload when a player deposits or withdraws
@@ -264,7 +268,12 @@ export const RequestsPage: React.FC<{ onUser: (id: string) => void }> = ({ onUse
   }, [reload]);
 
   const deposits = (data?.requests ?? []).filter((r) => (show === 'pending') === (r.status === 'pending'));
-  const withdrawals = (data?.withdrawals ?? []).filter((w) => (show === 'pending') === (w.status === 'pending'));
+  const withdrawals = (data?.withdrawals ?? [])
+    .filter((w) => (show === 'pending') === (w.status === 'pending'))
+    .filter((w) => {
+      const isAgent = w.userRole === 'agent' || data?.players[w.userId]?.role === 'agent';
+      return who === 'all' || (who === 'agents' ? isAgent : !isAgent);
+    });
 
   return (
     <>
@@ -303,6 +312,17 @@ export const RequestsPage: React.FC<{ onUser: (id: string) => void }> = ({ onUse
             { id: 'done', label: 'History' },
           ]}
         />
+        {kind === 'withdrawals' && (
+          <Tabs
+            value={who}
+            onChange={setWho}
+            items={[
+              { id: 'all', label: 'All' },
+              { id: 'players', label: 'Players' },
+              { id: 'agents', label: 'Agent Payouts' },
+            ]}
+          />
+        )}
       </div>
       {data && (
         <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">

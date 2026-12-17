@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { MotionConfig } from 'motion/react';
-import { Download, Headset, KeyRound, Megaphone, ArrowUpFromLine } from 'lucide-react';
+import { Download, KeyRound, Megaphone, ArrowUpFromLine } from 'lucide-react';
 import type {
   AdminLiveFeedPayload,
   Bet,
@@ -19,7 +19,9 @@ import type {
 } from './types/game';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminApp } from './admin/AdminApp';
+import { isAdminUrl } from './admin/route';
 import { AgentApp } from './agent/AgentApp';
+import { UnifiedControlLogin } from './components/UnifiedControlLogin';
 import { agentApi } from './agent/client';
 import { connectGame, LocalSocket, type GameSocket } from './engine/localSocket';
 import { liveApi, storedAdminKey, type LiveAdminData } from './live/client';
@@ -34,6 +36,7 @@ import { WithdrawSheet } from './ui/WithdrawSheet';
 import { soundEffects } from './utils/audio';
 import { BottomNav, type NavTab } from './ui/BottomNav';
 import { InfoSheet, SoonSheet, Toast } from './ui/Dialogs';
+import { SupportChat } from './ui/SupportChat';
 import { DepositSheet } from './ui/DepositSheet';
 import { ResultDialog, type ResultData } from './ui/ResultDialog';
 import type { GameTile } from './ui/catalog';
@@ -52,7 +55,7 @@ const NOTICE =
 
 /* ------------------------------------------------------------------ routing */
 
-type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'invite' | 'admin' | 'agent';
+type Route = 'home' | 'login' | 'register' | 'wingo' | 'account' | 'activity' | 'promotion' | 'invite' | 'admin' | 'agent' | 'portal';
 const PROTECTED: Route[] = ['wingo', 'account', 'invite'];
 
 /** Fallback poll interval when the game runs without an active Socket.IO push channel. */
@@ -101,16 +104,21 @@ const parseHash = (): { route: Route; next?: Route } => {
     activity: 'activity',
     promotion: 'promotion',
     invite: 'invite',
-    admin: 'admin',
     agent: 'agent',
+    portal: 'portal',
+    panel: 'portal',
+    staff: 'portal',
+    control: 'portal',
   };
-  const targetRoute =
-    map[path] ??
-    (path.startsWith('admin') || window.location.pathname.startsWith('/admin')
-      ? 'admin'
-      : path.startsWith('agent') || window.location.pathname.startsWith('/agent')
+  // The admin panel is only reachable at its private path (see src/admin/route.ts), never at /admin.
+  const targetRoute = isAdminUrl()
+    ? 'admin'
+    : map[path] ??
+      (path.startsWith('agent') || window.location.pathname.startsWith('/agent')
         ? 'agent'
-        : 'home');
+        : path.startsWith('portal') || window.location.pathname.startsWith('/portal')
+          ? 'portal'
+          : 'home');
   // If an invite ref is present in URL and visitor landed on home, direct to register
   const finalRoute = ref && targetRoute === 'home' ? 'register' : targetRoute;
   return { route: finalRoute, next: next ?? undefined };
@@ -503,7 +511,7 @@ export default function App() {
           winning_digit: r.digit,
           winning_multiplier: FIXED_ODDS.SIZE,
           house_profit: r.profit,
-          settled_by: 'algorithm',
+          settled_by: r.settledBy ?? 'algorithm',
           starts_at: new Date(r.startMs).toISOString(),
           ends_at: new Date(r.startMs + r.interval * 1000).toISOString(),
           remaining_seconds: 0,
@@ -801,6 +809,9 @@ export default function App() {
   const navTab: NavTab | null = route === 'home' || route === 'activity' || route === 'promotion' || route === 'account' ? (route as NavTab) : null;
   const recent30 = (history[30] || []).map((r) => r.winning_digit ?? 0);
 
+  /* ---------------- unified staff & agent login portal */
+  if (route === 'portal') return <UnifiedControlLogin onBack={() => go('home')} />;
+
   /* ---------------- agent panel */
   if (route === 'agent') return <AgentApp />;
 
@@ -1055,7 +1066,24 @@ export default function App() {
         />
       )}
 
-      {(route === 'activity' || route === 'promotion') && <PromoPage kind={route} onPlay={play} onInvite={() => requireLogin('invite')} />}
+      {(route === 'activity' || route === 'promotion') && (
+        <PromoPage
+          kind={route}
+          onPlay={play}
+          onInvite={() => requireLogin('invite')}
+          offers={{
+            player: session ? depositPlayer(session) : null,
+            onLogin: () => go('login', 'promotion'),
+            onDeposit: openDeposit,
+            onClaimed: (amount, title, balance) => {
+              if (session) applyBalance(session.userId, balance);
+              soundEffects.win();
+              notify('success', `${title}: ${money(amount)} added to your wallet`);
+            },
+            onError: (message) => notify('error', message),
+          }}
+        />
+      )}
 
       {route === 'invite' && session && (
         <InvitePage
@@ -1099,9 +1127,22 @@ export default function App() {
           Your account is suspended{accountStatus.reason ? `: ${accountStatus.reason}` : ''}. Please contact customer service.
         </div>
       )}
-      <InfoSheet open={supportOpen} onClose={() => setSupportOpen(false)} title="Customer service" icon={<Headset className="h-8 w-8" />}>
-        Live chat with our support team is coming soon.
-      </InfoSheet>
+      <SupportChat
+        open={supportOpen}
+        onClose={() => setSupportOpen(false)}
+        player={session && depositPlayer(session)}
+        onAction={(a) => {
+          setSupportOpen(false);
+          if (a === 'deposit') openDeposit();
+          else if (a === 'withdraw') openWithdraw();
+          else if (a === 'play') play();
+          else if (a === 'invite') requireLogin('invite');
+          else if (a === 'offers') go('promotion');
+          else if (a === 'login') go('login', route === 'login' || route === 'register' ? undefined : route);
+          else if (a === 'register') go('register');
+          else if (a === 'install') setInstallHelpOpen(true);
+        }}
+      />
       <InfoSheet open={noticeOpen} onClose={() => setNoticeOpen(false)} title="Announcement" icon={<Megaphone className="h-8 w-8" />}>
         <p className="text-left">{NOTICE.split(' · ').map((line) => (
           <span key={line} className="mb-1 block">• {line}</span>

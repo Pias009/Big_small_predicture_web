@@ -3,12 +3,15 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { motion, AnimatePresence } from 'motion/react';
 import { AlertTriangle, Inbox, Loader2, RefreshCw, X } from 'lucide-react';
 import { ADMIN_KEY_STORAGE, storedAdminKey } from '../live/client';
+import type { AdminIdentity } from './adminClient';
 
 /* ------------------------------------------------------------------ key + data */
 
 interface AdminCtx {
   adminKey: string;
   setAdminKey: (k: string) => void;
+  adminIdentity: AdminIdentity | null;
+  setAdminIdentity: (a: AdminIdentity | null) => void;
   /** A request was refused: show the key screen with the server's reason. */
   denied: (message: string) => void;
   /** Bump to make every page reload (after an action changes shared data). */
@@ -19,6 +22,8 @@ interface AdminCtx {
 export const AdminContext = createContext<AdminCtx>({
   adminKey: '',
   setAdminKey: () => {},
+  adminIdentity: null,
+  setAdminIdentity: () => {},
   denied: () => {},
   version: 0,
   bump: () => {},
@@ -28,6 +33,7 @@ export const useAdminContext = () => useContext(AdminContext);
 
 export const AdminProvider: React.FC<{ children: React.ReactNode; onDenied: (m: string) => void }> = ({ children, onDenied }) => {
   const [adminKey, setKeyState] = useState(storedAdminKey);
+  const [adminIdentity, setAdminIdentity] = useState<AdminIdentity | null>(null);
   const [version, setVersion] = useState(0);
   const setAdminKey = useCallback((k: string) => {
     try {
@@ -37,10 +43,15 @@ export const AdminProvider: React.FC<{ children: React.ReactNode; onDenied: (m: 
       /* storage blocked: the key lasts for this visit */
     }
     setKeyState(k);
+    if (!k) setAdminIdentity(null);
     setVersion((v) => v + 1);
   }, []);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
-  return <AdminContext.Provider value={{ adminKey, setAdminKey, denied: onDenied, version, bump }}>{children}</AdminContext.Provider>;
+  return (
+    <AdminContext.Provider value={{ adminKey, setAdminKey, adminIdentity, setAdminIdentity, denied: onDenied, version, bump }}>
+      {children}
+    </AdminContext.Provider>
+  );
 };
 
 /** Load `fetcher(key)` now, every `everyMs`, and whenever data changes elsewhere. */

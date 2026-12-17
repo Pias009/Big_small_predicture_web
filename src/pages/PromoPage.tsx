@@ -2,11 +2,20 @@ import React from 'react';
 import { motion } from 'motion/react';
 import { CalendarCheck, Crown, Flame, Gift, Medal, Rocket, Trophy, Users } from 'lucide-react';
 import { TopBar } from '../ui/Bars';
+import { OffersList, type OfferPlayer } from './OffersList';
 
 interface PromoPageProps {
   kind: 'activity' | 'promotion';
   onPlay: () => void;
   onInvite: () => void;
+  /** Bonus offers (Promotion page only); null player = signed out. */
+  offers?: {
+    player: OfferPlayer | null;
+    onLogin: () => void;
+    onDeposit: () => void;
+    onClaimed: (amount: number, title: string, balance: number) => void;
+    onError: (message: string) => void;
+  };
 }
 
 const CONTENT = {
@@ -33,7 +42,7 @@ const CONTENT = {
 } as const;
 
 /** Event / promotion banners. Invite Friends opens the invite page; the rest open WinGo. */
-export const PromoPage: React.FC<PromoPageProps> = ({ kind, onPlay, onInvite }) => {
+export const PromoPage: React.FC<PromoPageProps> = ({ kind, onPlay, onInvite, offers }) => {
   const c = CONTENT[kind];
   return (
     <div className="min-h-screen bg-page pb-28">
@@ -44,6 +53,7 @@ export const PromoPage: React.FC<PromoPageProps> = ({ kind, onPlay, onInvite }) 
         <p className="relative text-sm font-medium text-ink/80">{c.sub}</p>
       </div>
       <div className="space-y-3 px-3 pt-3">
+        {kind === 'promotion' && offers && <OffersList {...offers} />}
         {c.cards.map(({ title, body, Icon, bg, ...card }, i) => {
           const invite = 'invite' in card;
           return (

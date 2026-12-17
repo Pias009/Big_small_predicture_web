@@ -23,6 +23,7 @@ export interface AgentAccount {
 export const A = {
   account: (id: string) => `agt:acct:${id}`,
   email: (email: string) => `agt:email:${email}`,
+  username: (username: string) => `agt:user:${username}`,
   domain: (domain: string) => `agt:dom:${domain}`,
   session: (tokenHash: string) => `agt:sess:${tokenHash}`,
   failedLogins: (email: string) => `agt:fail:${email}`,
@@ -86,6 +87,21 @@ export const saveAccount = (kv: KV, account: AgentAccount) => kv.set(A.account(a
 export const accountByEmail = async (kv: KV, email: string) => {
   const id = email ? await kv.get(A.email(email)) : null;
   return id ? getAccount(kv, id) : null;
+};
+
+/** Look up an agent by email OR username (login ID), checking A.list as fallback for older agents. */
+export const accountByLogin = async (kv: KV, rawLogin: string) => {
+  const clean = String(rawLogin ?? '').trim().toLowerCase();
+  if (!clean) return null;
+  const byEmail = await kv.get(A.email(clean));
+  if (byEmail) return getAccount(kv, byEmail);
+  const byUser = await kv.get(A.username(clean));
+  if (byUser) return getAccount(kv, byUser);
+  const ids = await kv.lrange(A.list);
+  const accts = await getAccounts(kv, ids);
+  const found = accts.find((a) => a && (a.email.toLowerCase() === clean || a.username.toLowerCase() === clean)) ?? null;
+  if (found) await kv.set(A.username(found.username.toLowerCase()), found.userId);
+  return found;
 };
 
 /** The agent who owns this host name, if any. */

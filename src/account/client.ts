@@ -1,6 +1,18 @@
 /** Client for /api/users (see api/users.ts): server wallet, activity trail and admin player controls. */
 
-export type LedgerType = 'deposit' | 'withdraw' | 'withdraw_refund' | 'bet' | 'win' | 'referral' | 'adjust' | 'commission' | 'welcome';
+export type LedgerType =
+  | 'deposit'
+  | 'withdraw'
+  | 'withdraw_refund'
+  | 'bet'
+  | 'win'
+  | 'referral'
+  | 'adjust'
+  | 'commission'
+  | 'welcome'
+  | 'referral_deposit_bonus'
+  | 'referral_deposit_commission'
+  | 'offer_bonus';
 
 export interface LedgerEntry {
   id: string;
@@ -71,6 +83,15 @@ export interface Overview extends StorageInfo {
     houseProfit: number;
     houseProfitToday: number;
     houseProfitMonth: number;
+    adminNetProfit?: number;
+    adminNetProfitToday?: number;
+    adminNetProfitMonth?: number;
+    agentCommissionTotal?: number;
+    agentCommissionToday?: number;
+    agentCommissionMonth?: number;
+    agentCommissionDue?: number;
+    agentCommissionPaid?: number;
+    agentPlayersNetLoss?: number;
     liveBoardRunningProfit: number;
     bets: number;
     betsToday: number;
@@ -86,6 +107,8 @@ export interface Overview extends StorageInfo {
     depositsAcceptedCountTotal: number;
     withdrawalsPending: number;
     withdrawalsPendingAmount: number;
+    agentPayoutsPending?: number;
+    agentPayoutsPendingAmount?: number;
     withdrawalsToday: number;
     withdrawalsMonth: number;
     withdrawalsAllTime: number;
@@ -116,6 +139,7 @@ export interface Agent extends Omit<AdminUser, 'stats' | 'balance' | 'net'> {
   email: string;
   domain: string;
   code: string | null;
+  balance?: number;
   players: number;
   /** Stakes of their players' settled bets. */
   volume: number;
@@ -123,6 +147,8 @@ export interface Agent extends Omit<AdminUser, 'stats' | 'balance' | 'net'> {
   loss: number;
   due: number;
   paid: number;
+  commissionEarned?: number;
+  adminProfit?: number;
 }
 
 export interface RiskRow {
@@ -218,4 +244,7 @@ export const LEDGER_LABEL: Record<LedgerType, string> = {
   adjust: 'Admin adjustment',
   commission: 'Agent commission',
   welcome: 'Welcome credit',
+  referral_deposit_bonus: 'First deposit bonus',
+  referral_deposit_commission: 'Referral deposit bonus',
+  offer_bonus: 'Offer bonus',
 };

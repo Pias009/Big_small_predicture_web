@@ -1,5 +1,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import { prisma } from '../lib/prisma.js';
+import { getStore } from '../../api/_store.js';
+import { authorizeAdmin } from '../../api/_adminAuth.js';
 import {
   InitPairDeviceSchema,
   PairConfirmSchema,
@@ -32,27 +34,24 @@ import {
 
 export const gatewayRouter = express.Router();
 
-// Admin Authentication Middleware
-function requireAdmin(req: Request, res: Response, next: NextFunction) {
+// Admin Authentication Middleware (supports Master Key and Role-Based Admin Tokens with 'gateway' permission)
+async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   const adminKey = (req.headers['x-admin-key'] as string) || (req.query.adminKey as string) || '';
+  const authHeader = req.headers['authorization'] || '';
+  const token = adminKey || (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '');
   const expectedKey = process.env.ADMIN_KEY || 'apex-secret-key';
 
-  // If in dev or header matches, allow
-  if (adminKey && adminKey === expectedKey) {
+  if (token && token === expectedKey) {
     return next();
   }
 
-  // Also check if Authorization Bearer matches
-  const authHeader = req.headers['authorization'] || '';
-  if (authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7);
-    if (token === expectedKey) {
-      return next();
-    }
+  if (token && token.startsWith('adm_')) {
+    const auth = await authorizeAdmin(getStore().kv, token, ['gateway'], true);
+    if (auth.ok) return next();
+    return res.status(auth.status).json({ error: auth.error });
   }
 
-  // If running in development and no key is explicitly set yet, allow for seamless UI setup
-  if (process.env.NODE_ENV !== 'production' && !adminKey) {
+  if (process.env.NODE_ENV !== 'production' && !token) {
     return next();
   }
 

@@ -25,11 +25,13 @@
  * first request for an account registers it. Storage: see _store.ts.
  */
 import { randomUUID } from 'node:crypto';
-import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV, type StorageKind } from './_store.js';
+import { adminProtected, getStore, metaFrom, storageProblem, type ClientMeta, type KV, type StorageKind } from './_store.js';
+import { authorizeAdmin } from './_adminAuth.js';
 import { authUser, balancesOf, credit as walletCredit, debit as walletDebit } from './_wallet.js';
-import { bumpStat, getProfile, statsOf, track } from './_users.js';
+import { bonusWagersOf, bumpStat, getProfile, statsOf, track } from './_users.js';
 import { applyFirstDepositBonus, readReferralConfig } from './referral.js';
 import { reconcileUserClaim } from '../src/gateway/reconciliation.js';
+import { alertDeposit, alertWithdrawal, learnFromReview } from './_alerts.js';
 
 /** Smallest and largest deposit, in taka. */
 const MIN_DEPOSIT = Number(process.env.DEPOSIT_MIN) || 100;
@@ -86,6 +88,7 @@ export interface WithdrawRequest {
   id: string;
   userId: string;
   username: string;
+  userRole?: 'player' | 'agent';
   method: DepositMethod;
   /** Number or wallet address to pay. */
   account: string;
@@ -284,20 +287,23 @@ const authed = (kv: KV, input: Record<string, unknown>) => authUser(kv, input.us
 const readRequests = async (kv: KV, ids: string[]) =>
   (await kv.mget(ids.map(K.request))).map((raw) => parse<DepositRequest>(raw)).filter((x): x is DepositRequest => !!x);
 
-const myRequests = async (kv: KV, userId: string) => (await readRequests(kv, await kv.lrange(K.mine(userId), -20))).reverse();
+export const myRequests = async (kv: KV, userId: string, limit = 20) =>
+  (await readRequests(kv, await kv.lrange(K.mine(userId), -limit))).reverse();
 
 const readWithdrawals = async (kv: KV, ids: string[]) =>
   (await kv.mget(ids.map(K.withdrawal))).map((raw) => parse<WithdrawRequest>(raw)).filter((x): x is WithdrawRequest => !!x);
 
-export const myWithdrawals = async (kv: KV, userId: string) => (await readWithdrawals(kv, await kv.lrange(K.myWithdrawals(userId), -20))).reverse();
+export const myWithdrawals = async (kv: KV, userId: string, limit = 20) =>
+  (await readWithdrawals(kv, await kv.lrange(K.myWithdrawals(userId), -limit))).reverse();
 
 const mine = async (kv: KV, userId: string) => {
-  const [stats] = await statsOf(kv, [userId]);
+  const [[stats], [bonusWager]] = await Promise.all([statsOf(kv, [userId]), bonusWagersOf(kv, [userId])]);
   const refConfig = await readReferralConfig(kv);
   const deposited = stats?.deposited ?? 0;
   const staked = stats?.staked ?? 0;
   const multiplier = refConfig.turnoverMultiplier;
-  const required = Math.round(deposited * multiplier);
+  // Deposit turnover plus the wagering owed on claimed offer bonuses
+  const required = Math.round(deposited * multiplier + bonusWager);
   const remaining = Math.max(0, required - Math.floor(staked));
   const progress = required > 0 ? Math.min(100, Math.round((staked / required) * 100)) : 100;
   const unlocked = staked >= required;
@@ -311,6 +317,7 @@ const mine = async (kv: KV, userId: string) => {
       deposited,
       staked,
       multiplier,
+      bonusWager,
       required,
       remaining,
       progress,
@@ -336,7 +343,8 @@ const request = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta)
   const sender = isMobile(account.method) ? bdMobile(input.sender) : walletAddress(input.sender) || text(input.sender, 100);
   if (isMobile(account.method) && !sender) return fail(400, `Enter the ${account.method} number you paid from`);
 
-  const waiting = (await myRequests(kv, userId)).filter((r) => r.status === 'pending').length;
+  const earlier = await myRequests(kv, userId);
+  const waiting = earlier.filter((r) => r.status === 'pending').length;
   if (waiting >= MAX_PENDING) return fail(429, 'You already have deposits waiting for review. Please wait for them to be checked.');
 
   // One request per transaction, across every player
@@ -393,6 +401,15 @@ const request = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta)
   }
 
   emitDepositEvent({ action: req.status === 'approved' ? 'deposit_reviewed' : 'deposit_request', id: req.id, userId, username, amount: req.amount, status: req.status, credited: req.credited });
+  await alertDeposit(
+    kv,
+    { id: req.id, userId, username, amount, method: account.method, trxId, autoApproved: req.status === 'approved' },
+    {
+      rejectedBefore: earlier.filter((r) => r.status === 'rejected').length,
+      approvedBefore: earlier.filter((r) => r.status === 'approved').length,
+      pending: waiting,
+    }
+  );
   return ok({ request: req, ...(await mine(kv, userId)) });
 };
 
@@ -438,6 +455,7 @@ const review = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
     await track(kv, req.userId, req.username, 'deposit_rejected', `${req.method} ৳${req.amount}${done.note ? ` · ${done.note}` : ''}`);
   }
   emitDepositEvent({ action: 'deposit_reviewed', id: done.id, userId: req.userId, username: req.username, status: done.status, credited: done.credited });
+  await learnFromReview(kv, 'deposit', id, !approve, approve ? `Approved ৳${credit}` : `Rejected${done.note ? `: ${done.note}` : ''}`);
   return ok({ request: done });
 };
 
@@ -457,34 +475,63 @@ export const requestWithdrawal = async (kv: KV, input: Record<string, unknown>, 
     return fail(400, `Withdrawals must be a whole amount between ৳${MIN_WITHDRAW.toLocaleString()} and ৳${MAX_WITHDRAW.toLocaleString()}`);
   }
 
-  // Check deposit turnover requirement before creating withdrawal request
-  const [userStats] = await statsOf(kv, [userId]);
-  const refConfig = await readReferralConfig(kv);
-  const multiplier = refConfig.turnoverMultiplier;
-  const requiredTurnover = Math.round((userStats?.deposited ?? 0) * multiplier);
-  const staked = userStats?.staked ?? 0;
-  if (staked < requiredTurnover) {
-    const remaining = requiredTurnover - Math.floor(staked);
-    return fail(
-      400,
-      `Turnover requirement not met. You have wagered ৳${Math.floor(staked).toLocaleString()} of ৳${requiredTurnover.toLocaleString()} required (৳${remaining.toLocaleString()} remaining).`
-    );
+  const profile = await getProfile(kv, userId);
+  const userRole: 'player' | 'agent' = input.userRole === 'agent' || profile?.role === 'agent' ? 'agent' : 'player';
+
+  // Check deposit turnover requirement for players before creating withdrawal request
+  if (userRole !== 'agent') {
+    const [[userStats], [bonusWager]] = await Promise.all([statsOf(kv, [userId]), bonusWagersOf(kv, [userId])]);
+    const refConfig = await readReferralConfig(kv);
+    const multiplier = refConfig.turnoverMultiplier;
+    const requiredTurnover = Math.round((userStats?.deposited ?? 0) * multiplier + bonusWager);
+    const staked = userStats?.staked ?? 0;
+    if (staked < requiredTurnover) {
+      const remaining = requiredTurnover - Math.floor(staked);
+      return fail(
+        400,
+        `Turnover requirement not met. You have wagered ৳${Math.floor(staked).toLocaleString()} of ৳${requiredTurnover.toLocaleString()} required (৳${remaining.toLocaleString()} remaining).`
+      );
+    }
   }
 
-  const waiting = (await myWithdrawals(kv, userId)).filter((w) => w.status === 'pending').length;
-  if (waiting >= MAX_PENDING_WITHDRAWALS) return fail(429, 'You already have withdrawals waiting. Please wait for them to be paid.');
+  const earlierWithdrawals = await myWithdrawals(kv, userId);
+  const waiting = earlierWithdrawals.filter((w) => w.status === 'pending').length;
+  const maxPending = userRole === 'agent' ? 5 : MAX_PENDING_WITHDRAWALS;
+  if (waiting >= maxPending) return fail(429, 'You already have withdrawals waiting. Please wait for them to be paid.');
 
   const id = randomUUID();
   // The money leaves the wallet now, so it can't be bet or withdrawn twice while waiting
   const balance = await walletDebit(kv, userId, amount, 'withdraw', id, `${method} ${account}`);
   if (balance === null) return fail(409, 'Not enough balance for this withdrawal');
 
-  const w: WithdrawRequest = { id, userId, username, method, account, amount, status: 'pending', payoutTrx: '', note: '', createdAt: new Date().toISOString(), reviewedAt: null };
+  const w: WithdrawRequest = {
+    id,
+    userId,
+    username,
+    userRole,
+    method,
+    account,
+    amount,
+    status: 'pending',
+    payoutTrx: '',
+    note: text(input.note, 140),
+    createdAt: new Date().toISOString(),
+    reviewedAt: null,
+  };
   await kv.set(K.withdrawal(id), JSON.stringify(w));
   await kv.rpush(K.withdrawals, id);
   await kv.rpush(K.myWithdrawals(userId), id);
-  await track(kv, userId, username, 'withdraw_request', `${method} ৳${amount} to ${account}`, meta);
+  await track(
+    kv,
+    userId,
+    username,
+    'withdraw_request',
+    `${userRole === 'agent' ? 'Agent payout · ' : ''}${method} ৳${amount} to ${account}`,
+    meta
+  );
   emitDepositEvent({ action: 'withdraw_request', id: w.id, userId, username, amount: w.amount, status: 'pending' });
+  const dayAgo = Date.now() - 86_400_000;
+  await alertWithdrawal(kv, w, { last24h: earlierWithdrawals.filter((x) => new Date(x.createdAt).getTime() > dayAgo).length });
   return ok({ withdrawal: w, balance, ...(await mine(kv, userId)) });
 };
 
@@ -508,6 +555,7 @@ const reviewWithdraw = async (kv: KV, input: Record<string, unknown>): Promise<R
     await track(kv, w.userId, w.username, 'withdraw_rejected', `${w.method} ৳${w.amount} returned to wallet${done.note ? ` · ${done.note}` : ''}`);
   }
   emitDepositEvent({ action: 'withdraw_reviewed', id: done.id, userId: w.userId, username: w.username, status: done.status });
+  await learnFromReview(kv, 'withdraw', id, !approve, approve ? `Paid · TrxID ${payoutTrx}` : `Rejected${done.note ? `: ${done.note}` : ''}`);
   return ok({ withdrawal: done });
 };
 
@@ -515,18 +563,24 @@ const reviewWithdraw = async (kv: KV, input: Record<string, unknown>): Promise<R
 const snapshots = async (kv: KV, userIds: string[]) => {
   const ids = [...new Set(userIds)];
   const refConfig = await readReferralConfig(kv);
-  const [stats, balances, profiles] = await Promise.all([statsOf(kv, ids), balancesOf(kv, ids), Promise.all(ids.map((id) => getProfile(kv, id)))]);
+  const [stats, balances, profiles, bonusWagers] = await Promise.all([
+    statsOf(kv, ids),
+    balancesOf(kv, ids),
+    Promise.all(ids.map((id) => getProfile(kv, id))),
+    bonusWagersOf(kv, ids),
+  ]);
   return Object.fromEntries(
     ids.map((id, i) => {
       const dep = stats[i]?.deposited ?? 0;
       const stk = stats[i]?.staked ?? 0;
-      const req = Math.round(dep * refConfig.turnoverMultiplier);
+      const req = Math.round(dep * refConfig.turnoverMultiplier + (bonusWagers[i] ?? 0));
       return [
         id,
         {
           ...stats[i],
           balance: balances[i],
           status: profiles[i]?.status ?? 'active',
+          role: profiles[i]?.role ?? 'player',
           lastIp: profiles[i]?.lastIp ?? '',
           turnoverRequired: req,
           turnoverAchieved: stk,
@@ -542,7 +596,7 @@ const admin = async (kv: KV, kind: StorageKind): Promise<Result> => {
   const [accounts, ids, wIds] = await Promise.all([readAccounts(kv), kv.lrange(K.requests, -ADMIN_LIST_SIZE), kv.lrange(K.withdrawals, -ADMIN_LIST_SIZE)]);
   const requests = (await readRequests(kv, ids)).reverse();
   const withdrawals = (await readWithdrawals(kv, wIds)).reverse();
-  const players = await snapshots(kv, [...requests.filter((r) => r.status === 'pending'), ...withdrawals.filter((w) => w.status === 'pending')].map((r) => r.userId));
+  const players = await snapshots(kv, [...requests.filter((r) => r.status === 'pending').map((r) => r.userId), ...withdrawals.map((w) => w.userId)]);
   const sum = (rows: DepositRequest[], f: (r: DepositRequest) => number) => rows.reduce((s, r) => s + f(r), 0);
   const pending = requests.filter((r) => r.status === 'pending');
   const approved = requests.filter((r) => r.status === 'approved');
@@ -582,7 +636,14 @@ export async function handleDeposit(
   const { kv, kind } = getStore();
   try {
     if (['admin', 'save-account', 'delete-account', 'review', 'review-withdraw'].includes(action)) {
-      if (!isAdmin(adminKey)) return fail(401, adminDenied());
+      const required: ('requests' | 'payments' | 'overview')[] =
+        action === 'save-account' || action === 'delete-account'
+          ? ['payments']
+          : action === 'review' || action === 'review-withdraw'
+            ? ['requests']
+            : ['requests', 'payments', 'overview'];
+      const auth = await authorizeAdmin(kv, adminKey, required);
+      if (!auth.ok) return fail(auth.status, auth.error);
       if (method === 'GET' && action === 'admin') return admin(kv, kind);
       if (action === 'save-account') return saveAccount(kv, input);
       if (action === 'delete-account') return deleteAccount(kv, input);

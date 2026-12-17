@@ -2,6 +2,7 @@
  * Player records shared by the API routes: profile and status (blocked, agent), the activity trail
  * the admin sees as footprints, running totals per player, and agent commission.
  */
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { ClientMeta, KV } from './_store.js';
 
 export type UserStatus = 'active' | 'blocked';
@@ -45,6 +46,7 @@ export type FootprintType =
   | 'withdraw_paid'
   | 'withdraw_rejected'
   | 'referral'
+  | 'offer'
   | 'adjust'
   | 'blocked'
   | 'unblocked'
@@ -76,6 +78,12 @@ export const U = {
   ip: (ip: string) => `usr:ip:${ip}`,
   /** Rounds this player has unsettled bets in. */
   open: (id: string) => `usr:open:${id}`,
+  /** Structured per-player bet history (newest first). */
+  bets: (id: string) => `usr:bets:${id}`,
+  /** Server-side player login records (created by agents so players can log in from any device). */
+  authPhone: (phone: string) => `usr:auth:phone:${phone}`,
+  authEmail: (email: string) => `usr:auth:email:${email}`,
+  authUser: (id: string) => `usr:auth:id:${id}`,
   agentVolume: (id: string) => `agt:vol:${id}`,
   agentDue: (id: string) => `agt:due:${id}`,
   agentPaid: (id: string) => `agt:paid:${id}`,
@@ -203,6 +211,16 @@ export const statsOf = async (kv: KV, userIds: string[]): Promise<UserStats[]> =
 
 export const allUserIds = (kv: KV) => kv.lrange(U.all);
 
+/**
+ * Wagering owed on claimed offer bonuses, in cents: each bonus adds `bonus × wager multiplier`,
+ * on top of the deposit turnover, before the player can withdraw (see api/offers.ts).
+ */
+export const bonusWagerKey = (userId: string) => `usr:st:${userId}:bonusWager`;
+
+/** Bonus wagering owed by each player, in taka. */
+export const bonusWagersOf = async (kv: KV, userIds: string[]) =>
+  (await kv.mget(userIds.map(bonusWagerKey))).map((v) => (Number(v) || 0) / 100);
+
 /** The agent a player belongs to, falling back to a direct agent invite on older records. */
 export const agentIdOf = (p: UserProfile) => p.agentId || p.referredBy || null;
 
@@ -210,7 +228,7 @@ export const agentIdOf = (p: UserProfile) => p.agentId || p.referredBy || null;
  * Book an agent's share of one settled bet: `rate`% of what the player lost on it. A winning bet
  * lowers what the agent is owed by the same share, so commission follows the players' net loss.
  */
-export const accrueAgent = async (kv: KV, player: UserProfile, stakeCents: number, payoutCents: number) => {
+export const accrueAgent = async (kv: KV, player: UserProfile, stakeCents: number, payoutCents: number, settledAtMs = Date.now()) => {
   const agentId = agentIdOf(player);
   if (!agentId || agentId === player.userId) return;
   const agent = await getProfile(kv, agentId);
@@ -220,7 +238,16 @@ export const accrueAgent = async (kv: KV, player: UserProfile, stakeCents: numbe
   if (!net) return;
   await kv.incrby(U.agentLoss(agentId), net);
   const share = Math.trunc((net * agent.agentRate) / 100);
-  if (share) await kv.incrby(U.agentDue(agentId), share);
+  if (share) {
+    const dayKey = new Date(settledAtMs).toISOString().slice(0, 10);
+    const monthKey = new Date(settledAtMs).toISOString().slice(0, 7);
+    await Promise.all([
+      kv.incrby(U.agentDue(agentId), share),
+      kv.incrby('live:agent_comm', share),
+      kv.incrby(`live:agent_comm:day:${dayKey}`, share),
+      kv.incrby(`live:agent_comm:month:${monthKey}`, share),
+    ]);
+  }
 };
 
 /** Players who belong to this agent: those who joined with the agent's code or domain, and the players they invited. */
@@ -229,3 +256,64 @@ export const agentPlayersOf = async (kv: KV, agentId: string) => {
   const ids = [...new Set([...own, ...direct])].filter((x) => x !== agentId);
   return (await getProfiles(kv, ids)).filter((p) => agentIdOf(p) === agentId);
 };
+
+/* ------------------------------------------------------------------ server-backed player auth & bet log */
+
+export interface PlayerAuthRecord {
+  userId: string;
+  username: string;
+  method: 'phone' | 'email';
+  phone?: string;
+  email?: string;
+  salt: string;
+  passwordHash: string;
+  secret: string;
+  createdAt: string;
+}
+
+const hashPlayerPw = (password: string, salt: string) => scryptSync(password, salt, 64).toString('hex');
+
+export const createPlayerAuth = (
+  base: Omit<PlayerAuthRecord, 'salt' | 'passwordHash'>,
+  password: string
+): PlayerAuthRecord => {
+  const salt = randomBytes(16).toString('hex');
+  return { ...base, salt, passwordHash: hashPlayerPw(password, salt) };
+};
+
+export const checkPlayerPw = (rec: PlayerAuthRecord, password: string) => {
+  const a = Buffer.from(hashPlayerPw(password, rec.salt), 'hex');
+  const b = Buffer.from(rec.passwordHash, 'hex');
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+export const savePlayerAuth = async (kv: KV, rec: PlayerAuthRecord) => {
+  const raw = JSON.stringify(rec);
+  await kv.set(U.authUser(rec.userId), raw);
+  if (rec.method === 'phone' && rec.phone) await kv.set(U.authPhone(rec.phone), raw);
+  if (rec.method === 'email' && rec.email) await kv.set(U.authEmail(rec.email), raw);
+};
+
+export const findPlayerAuth = async (kv: KV, method: 'phone' | 'email', identifier: string) => {
+  const key = method === 'phone' ? U.authPhone(identifier) : U.authEmail(identifier);
+  return parse<PlayerAuthRecord>(await kv.get(key));
+};
+
+export interface PlayerBetRecord {
+  id: string;
+  userId: string;
+  username: string;
+  interval: number;
+  roundId: string;
+  choice: string;
+  amount: number;
+  at: number;
+}
+
+export const recordPlayerBet = async (kv: KV, bet: PlayerBetRecord) => {
+  await kv.lpush(U.bets(bet.userId), JSON.stringify(bet));
+  await kv.ltrim(U.bets(bet.userId), 0, 299);
+};
+
+export const playerBetsOf = async (kv: KV, userId: string, count = 100) =>
+  (await kv.lrange(U.bets(userId), 0, count - 1)).map((r) => parse<PlayerBetRecord>(r)).filter((x): x is PlayerBetRecord => !!x);

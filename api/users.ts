@@ -16,7 +16,8 @@
  *   POST ?action=adjust   { id, amount, note }   credit (+) or debit (-) the wallet
  *   POST ?action=pay-agent { id }               move an agent's due commission into their wallet
  */
-import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV } from './_store.js';
+import { adminProtected, getStore, metaFrom, storageProblem, type ClientMeta, type KV } from './_store.js';
+import { authorizeAdmin, type AdminSectionId } from './_adminAuth.js';
 import { authUser, balanceOf, balancesOf, credit, debit, ledgerFeed, ledgerOf } from './_wallet.js';
 import { getAccounts } from './_agents.js';
 import { inviteCodeOf } from './referral.js';
@@ -24,6 +25,8 @@ import {
   accountsOnIp,
   agentPlayersOf,
   allUserIds,
+  checkPlayerPw,
+  findPlayerAuth,
   footprintFeed,
   footprintsOf,
   getProfile,
@@ -161,7 +164,7 @@ const adjust = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
 const agents = async (kv: KV) => {
   const profiles = (await getProfiles(kv, await allUserIds(kv))).filter((p) => p.role === 'agent');
   const ids = profiles.map((p) => p.userId);
-  const [vol, loss, due, paid, players, accounts, codes] = await Promise.all([
+  const [vol, loss, due, paid, players, accounts, codes, balances] = await Promise.all([
     kv.mget(ids.map(U.agentVolume)),
     kv.mget(ids.map(U.agentLoss)),
     kv.mget(ids.map(U.agentDue)),
@@ -169,18 +172,29 @@ const agents = async (kv: KV) => {
     Promise.all(ids.map((id) => agentPlayersOf(kv, id))),
     getAccounts(kv, ids),
     Promise.all(ids.map((id) => inviteCodeOf(kv, id))),
+    balancesOf(kv, ids),
   ]);
-  return profiles.map((p, i) => ({
-    ...p,
-    email: accounts[i]?.email ?? '',
-    domain: accounts[i]?.domain ?? '',
-    code: codes[i],
-    players: players[i].length,
-    volume: (Number(vol[i]) || 0) / 100,
-    loss: (Number(loss[i]) || 0) / 100,
-    due: (Number(due[i]) || 0) / 100,
-    paid: (Number(paid[i]) || 0) / 100,
-  }));
+  return profiles.map((p, i) => {
+    const lossVal = (Number(loss[i]) || 0) / 100;
+    const dueVal = (Number(due[i]) || 0) / 100;
+    const paidVal = (Number(paid[i]) || 0) / 100;
+    const commissionEarned = Math.round((dueVal + paidVal) * 100) / 100;
+    const adminProfit = Math.round((lossVal - commissionEarned) * 100) / 100;
+    return {
+      ...p,
+      email: accounts[i]?.email ?? '',
+      domain: accounts[i]?.domain ?? '',
+      code: codes[i],
+      balance: balances[i] ?? 0,
+      players: players[i].length,
+      volume: (Number(vol[i]) || 0) / 100,
+      loss: lossVal,
+      due: dueVal,
+      paid: paidVal,
+      commissionEarned,
+      adminProfit,
+    };
+  });
 };
 
 const payAgent = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
@@ -218,6 +232,7 @@ const overview = async (kv: KV) => {
   const todayKey = new Date().toISOString().slice(0, 10);
   const monthKey = new Date().toISOString().slice(0, 7);
 
+  const agentIds = rows.filter((r) => r.role === 'agent').map((r) => r.userId);
   const [
     volume,
     profit,
@@ -232,6 +247,11 @@ const overview = async (kv: KV) => {
     volumeTodayCents,
     volumeMonthCents,
     betsTodayCount,
+    commTodayCents,
+    commMonthCents,
+    agentDuesRaw,
+    agentPaidsRaw,
+    agentLossesRaw,
     ...audits
   ] = await Promise.all([
     kv.get('live:volume'),
@@ -247,6 +267,11 @@ const overview = async (kv: KV) => {
     kv.get(`live:volume:day:${todayKey}`),
     kv.get(`live:volume:month:${monthKey}`),
     kv.get(`live:count:day:${todayKey}`),
+    kv.get(`live:agent_comm:day:${todayKey}`),
+    kv.get(`live:agent_comm:month:${monthKey}`),
+    agentIds.length ? kv.mget(agentIds.map(U.agentDue)) : Promise.resolve([]),
+    agentIds.length ? kv.mget(agentIds.map(U.agentPaid)) : Promise.resolve([]),
+    agentIds.length ? kv.mget(agentIds.map(U.agentLoss)) : Promise.resolve([]),
     ...[30, 60, 180, 300].map((i) => kv.lrange(`live:audit:${i}`, 0, 50)),
   ]);
 
@@ -265,11 +290,11 @@ const overview = async (kv: KV) => {
 
   const wdRows = wds.filter(Boolean).map((r) => {
     try {
-      return JSON.parse(r!) as { status: string; amount: number; reviewedAt: string | null; createdAt: string };
+      return JSON.parse(r!) as { status: string; amount: number; userRole?: string; reviewedAt: string | null; createdAt: string };
     } catch {
       return null;
     }
-  }).filter(Boolean) as { status: string; amount: number; reviewedAt: string | null; createdAt: string }[];
+  }).filter(Boolean) as { status: string; amount: number; userRole?: string; reviewedAt: string | null; createdAt: string }[];
 
   const isToday = (iso: string | null) => !!iso && Date.parse(iso) >= today;
   const isMonth = (iso: string | null) => !!iso && Date.parse(iso) >= startOfMonth;
@@ -287,6 +312,8 @@ const overview = async (kv: KV) => {
 
   const withdrawalsPending = wdRows.filter((r) => r.status === 'pending').length;
   const withdrawalsPendingAmount = wdRows.filter((r) => r.status === 'pending').reduce((s, r) => s + r.amount, 0);
+  const agentPayoutsPending = wdRows.filter((r) => r.status === 'pending' && r.userRole === 'agent').length;
+  const agentPayoutsPendingAmount = wdRows.filter((r) => r.status === 'pending' && r.userRole === 'agent').reduce((s, r) => s + r.amount, 0);
   const withdrawalsToday = paidWds.filter((r) => isToday(r.reviewedAt)).reduce((s, r) => s + r.amount, 0);
   const withdrawalsAcceptedCountToday = paidWds.filter((r) => isToday(r.reviewedAt)).length;
   const withdrawalsMonth = paidWds.filter((r) => isMonth(r.reviewedAt)).reduce((s, r) => s + r.amount, 0);
@@ -324,11 +351,22 @@ const overview = async (kv: KV) => {
   const allTimeVolume = (Number(volume) || 0) / 100;
   const allTimeBets = Number(betCount) || 0;
 
-  const houseProfitToday = profitTodayCents != null ? (Number(profitTodayCents) || 0) / 100 : (auditTodayProfit > 0 ? auditTodayProfit : allTimeProfit);
-  const houseProfitMonth = profitMonthCents != null ? (Number(profitMonthCents) || 0) / 100 : (auditMonthProfit > 0 ? auditMonthProfit : allTimeProfit);
+  const houseProfitToday = profitTodayCents != null ? (Number(profitTodayCents) || 0) / 100 : (auditTodayProfit !== 0 ? auditTodayProfit : allTimeProfit);
+  const houseProfitMonth = profitMonthCents != null ? (Number(profitMonthCents) || 0) / 100 : (auditMonthProfit !== 0 ? auditMonthProfit : allTimeProfit);
   const volumeToday = volumeTodayCents != null ? (Number(volumeTodayCents) || 0) / 100 : (auditTodayVolume > 0 ? auditTodayVolume : allTimeVolume);
   const volumeMonth = volumeMonthCents != null ? (Number(volumeMonthCents) || 0) / 100 : (auditMonthVolume > 0 ? auditMonthVolume : allTimeVolume);
   const betsToday = betsTodayCount != null ? Number(betsTodayCount) : (auditTodayBets > 0 ? auditTodayBets : allTimeBets);
+
+  // Overall User Losses, Agent Commissions & Admin Net Profit
+  const agentCommissionDue = Math.round(agentDuesRaw.reduce((s, v) => s + (Number(v) || 0), 0)) / 100;
+  const agentCommissionPaid = Math.round(agentPaidsRaw.reduce((s, v) => s + (Number(v) || 0), 0)) / 100;
+  const agentPlayersNetLoss = Math.round(agentLossesRaw.reduce((s, v) => s + (Number(v) || 0), 0)) / 100;
+  const agentCommissionTotal = Math.round((agentCommissionDue + agentCommissionPaid) * 100) / 100;
+  const agentCommissionToday = (Number(commTodayCents) || 0) / 100;
+  const agentCommissionMonth = (Number(commMonthCents) || 0) / 100;
+  const adminNetProfit = Math.round((allTimeProfit - agentCommissionTotal) * 100) / 100;
+  const adminNetProfitToday = Math.round((houseProfitToday - agentCommissionToday) * 100) / 100;
+  const adminNetProfitMonth = Math.round((houseProfitMonth - agentCommissionMonth) * 100) / 100;
 
   // Live active round running profit estimation across active tables
   let liveBoardRunningProfit = 0;
@@ -361,6 +399,15 @@ const overview = async (kv: KV) => {
       houseProfit: allTimeProfit,
       houseProfitToday,
       houseProfitMonth,
+      adminNetProfit,
+      adminNetProfitToday,
+      adminNetProfitMonth,
+      agentCommissionTotal,
+      agentCommissionToday,
+      agentCommissionMonth,
+      agentCommissionDue,
+      agentCommissionPaid,
+      agentPlayersNetLoss,
       liveBoardRunningProfit,
       bets: allTimeBets,
       betsToday,
@@ -376,6 +423,8 @@ const overview = async (kv: KV) => {
       depositsAcceptedCountTotal,
       withdrawalsPending,
       withdrawalsPendingAmount,
+      agentPayoutsPending,
+      agentPayoutsPendingAmount,
       withdrawalsToday,
       withdrawalsMonth,
       withdrawalsAllTime,
@@ -426,6 +475,35 @@ const risk = async (kv: KV) => {
   };
 };
 
+const playerLogin = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const method = input.method === 'email' ? 'email' : 'phone';
+  const identifier = String(input.identifier ?? '').trim();
+  const password = typeof input.password === 'string' ? input.password : '';
+  if (!identifier || !password) return fail(400, 'Enter your account and password');
+  const rec = await findPlayerAuth(kv, method, method === 'email' ? identifier.toLowerCase() : identifier);
+  if (!rec || !checkPlayerPw(rec, password)) return fail(401, 'Incorrect account or password');
+  const [profile, code] = await Promise.all([getProfile(kv, rec.userId), inviteCodeOf(kv, rec.userId)]);
+  if (profile?.status === 'blocked') return fail(403, profile.blockReason ? `Account suspended: ${profile.blockReason}` : 'Your account is suspended');
+  return ok({
+    userId: rec.userId,
+    username: profile?.username ?? rec.username,
+    method: rec.method,
+    phone: rec.phone,
+    email: rec.email,
+    secret: rec.secret,
+    code: code ?? undefined,
+    createdAt: rec.createdAt,
+  });
+};
+
+const checkIdentifier = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const method = input.method === 'email' ? 'email' : 'phone';
+  const identifier = String(input.identifier ?? '').trim();
+  if (!identifier) return ok({ exists: false });
+  const rec = await findPlayerAuth(kv, method, method === 'email' ? identifier.toLowerCase() : identifier);
+  return ok({ exists: !!rec });
+};
+
 /** Shared by the Vercel Function below and server.ts. */
 export async function handleUsers(
   method: string,
@@ -436,13 +514,31 @@ export async function handleUsers(
 ): Promise<Result> {
   const { kv, kind } = getStore();
   try {
+    if (method === 'POST' && action === 'player-login') return playerLogin(kv, input);
+    if (method === 'POST' && action === 'check-identifier') return checkIdentifier(kv, input);
+
     if (action === 'ping' || action === 'wallet') {
       if (method !== 'POST') return fail(405, 'Use POST');
       if (!(await authUser(kv, input.userId, input.secret))) return fail(403, 'Please log in again');
       return action === 'ping' ? ping(kv, input, meta) : wallet(kv, input.userId as string);
     }
 
-    if (!isAdmin(adminKey)) return fail(401, adminDenied());
+    const sectionMap: Record<string, AdminSectionId[]> = {
+      overview: ['overview'],
+      list: ['users'],
+      user: ['users', 'risk', 'requests', 'footprints', 'agents', 'overview'],
+      footprints: ['footprints'],
+      agents: ['agents'],
+      risk: ['risk'],
+      update: ['users', 'agents'],
+      adjust: ['users'],
+      'pay-agent': ['agents'],
+    };
+    const required = sectionMap[action];
+    if (!required) return fail(400, 'Unknown action');
+    const auth = await authorizeAdmin(kv, adminKey, required);
+    if (!auth.ok) return fail(auth.status, auth.error);
+
     const info = { storage: kind, storageProblem: storageProblem(), protected: adminProtected() };
     if (method === 'GET') {
       if (action === 'overview') return ok({ ...info, ...(await overview(kv)) });

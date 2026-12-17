@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { BadgePercent, Copy, Globe, HandCoins, Plus, Search, UserCog, Users } from 'lucide-react';
+import { BadgePercent, Copy, Globe, HandCoins, Plus, Search, TrendingUp, UserCog, Users, Wallet } from 'lucide-react';
 import { adminUsersApi, type Agent } from '../../account/client';
 import { adminAgentApi, agentInviteLink } from '../../agent/client';
 import { Badge, Button, Card, Dialog, Empty, ErrorNote, Field, inputCls, Loading, PageHeader, RefreshButton, Stat, tk, useAction, useAdmin } from '../ui';
+import { AdjustDialog } from './UsersPage';
 
 const DEFAULT_RATE = 75;
 
@@ -124,6 +125,7 @@ export const AgentsPage: React.FC<{ onUser: (id: string) => void; go: (s: 'users
   const { data, error, loading, reload } = useAdmin(adminUsersApi.agents, 30_000);
   const act = useAction();
   const [dialog, setDialog] = useState<{ agent: Agent | null } | null>(null);
+  const [adjustAgent, setAdjustAgent] = useState<Agent | null>(null);
   const [paying, setPaying] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -135,12 +137,20 @@ export const AgentsPage: React.FC<{ onUser: (id: string) => void; go: (s: 'users
       .filter((a) => !q || [a.username, a.email, a.domain].some((v) => v.toLowerCase().includes(needle)))
       .sort((a, b) => b.loss - a.loss);
   }, [data, q]);
-  const totals = (data?.agents ?? []).reduce((t, a) => ({ players: t.players + a.players, loss: t.loss + a.loss, due: t.due + Math.max(0, a.due), paid: t.paid + a.paid }), {
-    players: 0,
-    loss: 0,
-    due: 0,
-    paid: 0,
-  });
+  const totals = (data?.agents ?? []).reduce(
+    (t, a) => {
+      const comm = a.commissionEarned ?? a.due + a.paid;
+      const adminShare = a.adminProfit ?? a.loss - comm;
+      return {
+        players: t.players + a.players,
+        loss: t.loss + a.loss,
+        due: t.due + a.due,
+        paid: t.paid + a.paid,
+        adminProfit: t.adminProfit + adminShare,
+      };
+    },
+    { players: 0, loss: 0, due: 0, paid: 0, adminProfit: 0 }
+  );
 
   const pay = async (a: Agent) => {
     if (!window.confirm(`Pay ${tk(a.due, 2)} commission into ${a.username}'s wallet?`)) return;
@@ -184,10 +194,16 @@ export const AgentsPage: React.FC<{ onUser: (id: string) => void; go: (s: 'users
       ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label="Agents" value={data.agents.length} icon={<UserCog className="h-4 w-4" />} tone="blue" />
-            <Stat label="Their players" value={totals.players} icon={<Users className="h-4 w-4" />} tone="violet" />
-            <Stat label="Players' net loss" value={tk(totals.loss)} icon={<BadgePercent className="h-4 w-4" />} tone="slate" />
-            <Stat label="Commission due" value={tk(totals.due, 2)} icon={<HandCoins className="h-4 w-4" />} tone="amber" sub={`${tk(totals.paid, 2)} paid so far`} />
+            <Stat label="Agents" value={data.agents.length} icon={<UserCog className="h-4 w-4" />} tone="blue" sub={`${totals.players} total players`} />
+            <Stat label="Players' Net Loss" value={tk(totals.loss)} icon={<BadgePercent className="h-4 w-4" />} tone="slate" />
+            <Stat label="Agent Commission Due" value={tk(totals.due, 2)} icon={<HandCoins className="h-4 w-4" />} tone="amber" sub={`${tk(totals.paid, 2)} paid so far`} />
+            <Stat
+              label="Admin Net Profit (Agents)"
+              value={tk(totals.adminProfit, 2)}
+              icon={<TrendingUp className="h-4 w-4" />}
+              tone={totals.adminProfit >= 0 ? 'green' : 'red'}
+              sub="User net loss minus agent commission"
+            />
           </div>
 
           <label className="relative block max-w-sm">
@@ -224,12 +240,14 @@ export const AgentsPage: React.FC<{ onUser: (id: string) => void; go: (s: 'users
                       {a.status === 'blocked' && <Badge tone="red">Blocked</Badge>}
                     </span>
                   </div>
-                  <dl className="mt-3 grid grid-cols-4 gap-2 text-center">
+                  <dl className="mt-3 grid grid-cols-3 gap-2 text-center sm:grid-cols-6">
                     {[
                       ['Players', a.players.toLocaleString()],
+                      ['Wallet', tk(a.balance ?? 0, 2)],
                       ['Net loss', tk(a.loss)],
                       ['Due', tk(a.due, 2)],
                       ['Paid', tk(a.paid, 2)],
+                      ['Admin Net', tk(a.adminProfit ?? a.loss - (a.due + a.paid), 2)],
                     ].map(([l, v]) => (
                       <div key={l} className="min-w-0 rounded-lg bg-slate-950/60 p-2">
                         <dt className="text-[10px] text-slate-500">{l}</dt>
@@ -240,6 +258,9 @@ export const AgentsPage: React.FC<{ onUser: (id: string) => void; go: (s: 'users
                   <div className="mt-3 flex flex-wrap gap-2">
                     <Button variant="green" size="sm" busy={paying === a.userId} disabled={a.due <= 0} onClick={() => pay(a)}>
                       <HandCoins className="h-3.5 w-3.5" /> Pay {tk(Math.max(0, a.due), 2)}
+                    </Button>
+                    <Button variant="primary" size="sm" onClick={() => setAdjustAgent(a)}>
+                      <Wallet className="h-3.5 w-3.5" /> +/- Balance
                     </Button>
                     <Button size="sm" onClick={() => setDialog({ agent: a })}>
                       Edit agent
@@ -258,6 +279,13 @@ export const AgentsPage: React.FC<{ onUser: (id: string) => void; go: (s: 'users
         </div>
       )}
       <AgentDialog open={!!dialog} agent={dialog?.agent ?? null} onClose={() => setDialog(null)} />
+      {adjustAgent && (
+        <AdjustDialog
+          open={!!adjustAgent}
+          onClose={() => setAdjustAgent(null)}
+          user={{ userId: adjustAgent.userId, username: adjustAgent.username, balance: adjustAgent.balance ?? 0 }}
+        />
+      )}
     </>
   );
 };

@@ -19,7 +19,8 @@
  * Storage: see _store.ts (Upstash Redis on Vercel). Set ADMIN_KEY to require a key for the admin list.
  */
 import { createHash, randomBytes, randomInt } from 'node:crypto';
-import { adminDenied, adminProtected, getStore, isAdmin, storageProblem, type KV, type StorageKind } from './_store.js';
+import { adminProtected, getStore, storageProblem, type KV, type StorageKind } from './_store.js';
+import { authorizeAdmin } from './_adminAuth.js';
 import { credit as walletCredit } from './_wallet.js';
 import { getProfile, saveProfile, track, U } from './_users.js';
 
@@ -303,6 +304,37 @@ export const registerAgentMember = async (kv: KV, input: { userId: string; usern
 
 export const inviteCodeOf = async (kv: KV, userId: string) => (await getMember(kv, userId))?.code ?? null;
 
+/** Register a referral member for a player created by an agent so they get their own invite code and link to the agent. */
+export const registerPlayerMember = async (
+  kv: KV,
+  input: { userId: string; username: string; contact: string; secret: string; agentId: string }
+) => {
+  const existing = await getMember(kv, input.userId);
+  if (existing) return existing.code;
+  for (let i = 0; i < 10; i++) {
+    const code = newCode();
+    if (!(await kv.setnx(K.code(code), input.userId))) continue;
+    const member: Member = {
+      userId: input.userId,
+      username: input.username,
+      contact: input.contact,
+      code,
+      referredBy: input.agentId,
+      agentId: input.agentId,
+      welcomeBonus: 0,
+      inviterBonus: 0,
+      secretHash: hash(input.secret),
+      createdAt: new Date().toISOString(),
+    };
+    await kv.set(K.member(input.userId), JSON.stringify(member));
+    await kv.rpush(K.members, input.userId);
+    await kv.rpush(K.invitees(input.agentId), input.userId);
+    await kv.rpush(U.agentPlayers(input.agentId), input.userId);
+    return code;
+  }
+  throw new Error('Could not create an invite code');
+};
+
 /* ------------------------------------------------------------ first deposit */
 
 /**
@@ -352,7 +384,8 @@ export const applyFirstDepositBonus = async (kv: KV, d: { userId: string; userna
 };
 
 const admin = async (kv: KV, kind: StorageKind, adminKey: string | null | undefined): Promise<Result> => {
-  if (!isAdmin(adminKey)) return fail(401, adminDenied());
+  const auth = await authorizeAdmin(kv, adminKey, ['affiliates']);
+  if (!auth.ok) return fail(auth.status, auth.error);
 
   const config = await readReferralConfig(kv);
   const ids = await kv.lrange(K.members);
@@ -442,7 +475,8 @@ export async function handleReferral(
     if (action === 'config') {
       if (method === 'GET') return ok({ config: await readReferralConfig(kv) });
       if (method === 'POST') {
-        if (!isAdmin(adminKey)) return fail(401, adminDenied());
+        const auth = await authorizeAdmin(kv, adminKey, ['affiliates']);
+        if (!auth.ok) return fail(auth.status, auth.error);
         return ok({ config: await saveReferralConfig(kv, input) });
       }
     }

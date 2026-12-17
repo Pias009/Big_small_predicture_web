@@ -77,9 +77,11 @@ export const OverviewPage: React.FC<{ go: (s: AdminSection) => void }> = ({ go }
                   <div className="min-w-0">
                     <span className="block text-sm font-black text-rose-200">
                       {data.money.withdrawalsPending} Withdrawal{data.money.withdrawalsPending === 1 ? '' : 's'} Waiting Payout
+                      {(data.money.agentPayoutsPending ?? 0) > 0 && ` (${data.money.agentPayoutsPending} Agent)`}
                     </span>
                     <span className="block text-xs font-mono text-rose-300/80">
-                      {tk(data.money.withdrawalsPendingAmount)} requested by players
+                      {tk(data.money.withdrawalsPendingAmount)} requested
+                      {(data.money.agentPayoutsPendingAmount ?? 0) > 0 && ` · Agent payouts: ${tk(data.money.agentPayoutsPendingAmount ?? 0)}`}
                     </span>
                   </div>
                 </button>
@@ -151,9 +153,9 @@ export const OverviewPage: React.FC<{ go: (s: AdminSection) => void }> = ({ go }
                 onClick={() => go('risk')}
               />
 
-              {/* ALL-TIME PLATFORM PROFIT */}
+              {/* ALL-TIME PLATFORM PROFIT (USER LOSSES) */}
               <Stat
-                label="All-Time Platform Profit"
+                label="All-Time User Losses (Gross)"
                 value={
                   <span className={data.game.houseProfit < 0 ? 'text-rose-300' : 'text-amber-300 font-black'}>
                     {data.game.houseProfit >= 0 ? '+' : ''}{tk(data.game.houseProfit, 2)}
@@ -163,6 +165,57 @@ export const OverviewPage: React.FC<{ go: (s: AdminSection) => void }> = ({ go }
                 tone="amber"
                 sub={`All-time: ${tk(data.game.volume)} volume (${data.game.bets.toLocaleString()} bets)`}
                 onClick={() => go('risk')}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Stat
+                label="Admin Overall Net Profit"
+                value={
+                  <span className={(data.game.adminNetProfit ?? data.game.houseProfit) < 0 ? 'text-rose-300' : 'text-emerald-300 font-black'}>
+                    {(data.game.adminNetProfit ?? data.game.houseProfit) >= 0 ? '+' : ''}
+                    {tk(data.game.adminNetProfit ?? data.game.houseProfit, 2)}
+                  </span>
+                }
+                icon={<TrendingUp className="h-4 w-4" />}
+                tone={(data.game.adminNetProfit ?? data.game.houseProfit) < 0 ? 'red' : 'green'}
+                sub={`User losses (${tk(data.game.houseProfit, 2)}) − Agent comm (${tk(data.game.agentCommissionTotal ?? 0, 2)})`}
+              />
+              <Stat
+                label="Admin Net Today"
+                value={
+                  <span className={(data.game.adminNetProfitToday ?? data.game.houseProfitToday) < 0 ? 'text-rose-300' : 'text-emerald-300'}>
+                    {(data.game.adminNetProfitToday ?? data.game.houseProfitToday) >= 0 ? '+' : ''}
+                    {tk(data.game.adminNetProfitToday ?? data.game.houseProfitToday, 2)}
+                  </span>
+                }
+                icon={<Calendar className="h-4 w-4" />}
+                tone="green"
+                sub={`Today agent comm: ${tk(data.game.agentCommissionToday ?? 0, 2)}`}
+              />
+              <Stat
+                label="Agent Commission (Overall)"
+                value={
+                  <span className={(data.game.agentCommissionTotal ?? 0) < 0 ? 'text-rose-300' : 'text-violet-300'}>
+                    {tk(data.game.agentCommissionTotal ?? 0, 2)}
+                  </span>
+                }
+                icon={<Share2 className="h-4 w-4" />}
+                tone="violet"
+                sub={`Due: ${tk(data.game.agentCommissionDue ?? 0, 2)} · Paid: ${tk(data.game.agentCommissionPaid ?? 0, 2)}`}
+                onClick={() => go('agents')}
+              />
+              <Stat
+                label="Agents' Players Net Loss"
+                value={
+                  <span className={(data.game.agentPlayersNetLoss ?? 0) < 0 ? 'text-rose-300' : 'text-sky-300'}>
+                    {tk(data.game.agentPlayersNetLoss ?? 0, 2)}
+                  </span>
+                }
+                icon={<Users className="h-4 w-4" />}
+                tone="blue"
+                sub="Overall losses across agent-referred players"
+                onClick={() => go('agents')}
               />
             </div>
           </div>

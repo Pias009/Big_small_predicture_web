@@ -46,6 +46,7 @@ export const UsersPage: React.FC<{ onUser: (id: string) => void }> = ({ onUser }
   const [q, setQ] = useState('');
   const [show, setShow] = useState<'all' | 'active' | 'blocked' | 'agents'>('all');
   const [sort, setSort] = useState<keyof typeof SORTS>('recent');
+  const [adjustUser, setAdjustUser] = useState<AdminUser | null>(null);
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -142,6 +143,7 @@ export const UsersPage: React.FC<{ onUser: (id: string) => void }> = ({ onUser }
                       Player P/L
                     </th>
                     <th className="px-4 py-3 font-medium">Last seen</th>
+                    <th className="px-3 py-3 text-right font-medium">Wallet</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
@@ -166,6 +168,11 @@ export const UsersPage: React.FC<{ onUser: (id: string) => void }> = ({ onUser }
                         {ago(u.lastSeenAt)}
                         <span className="block font-mono text-[11px] text-slate-500">{u.lastIp}</span>
                       </td>
+                      <td className="px-3 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
+                        <Button size="sm" onClick={() => setAdjustUser(u)}>
+                          +/- Balance
+                        </Button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -174,6 +181,7 @@ export const UsersPage: React.FC<{ onUser: (id: string) => void }> = ({ onUser }
           </Card>
         </>
       )}
+      {adjustUser && <AdjustDialog open={!!adjustUser} onClose={() => setAdjustUser(null)} user={adjustUser} />}
     </>
   );
 };
@@ -455,10 +463,20 @@ const BlockDialog: React.FC<{ open: boolean; onClose: () => void; user: AdminUse
   );
 };
 
-const AdjustDialog: React.FC<{ open: boolean; onClose: () => void; user: AdminUser }> = ({ open, onClose, user }) => {
+export const AdjustDialog: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  user: { userId: string; username: string; balance: number };
+}> = ({ open, onClose, user }) => {
   const [dir, setDir] = useState<'add' | 'remove'>('add');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
+  useEffect(() => {
+    if (open) {
+      setAmount('');
+      setNote('');
+    }
+  }, [open, user.userId]);
   const n = Number(amount);
   return (
     <ActionDialog

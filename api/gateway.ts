@@ -1,4 +1,6 @@
 import { prisma, ensureSchema } from '../src/lib/prisma.js';
+import { getStore } from './_store.js';
+import { authorizeAdmin } from './_adminAuth.js';
 import {
   InitPairDeviceSchema,
   PairConfirmSchema,
@@ -29,13 +31,17 @@ import {
   rejectUserDeposit,
 } from '../src/gateway/reconciliation.js';
 
-function checkAdminAuth(headers: Headers, url: URL): boolean {
+async function checkAdminAuth(headers: Headers, url: URL): Promise<boolean> {
   const adminKey = headers.get('x-admin-key') || url.searchParams.get('adminKey') || '';
-  const expectedKey = process.env.ADMIN_KEY || 'apex-secret-key';
-  if (adminKey && adminKey === expectedKey) return true;
   const authHeader = headers.get('authorization') || '';
-  if (authHeader.startsWith('Bearer ') && authHeader.slice(7) === expectedKey) return true;
-  if (process.env.NODE_ENV !== 'production' && !adminKey) return true;
+  const token = adminKey || (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '');
+  const expectedKey = process.env.ADMIN_KEY || 'apex-secret-key';
+  if (token && token === expectedKey) return true;
+  if (token && token.startsWith('adm_')) {
+    const auth = await authorizeAdmin(getStore().kv, token, ['gateway'], true);
+    return auth.ok;
+  }
+  if (process.env.NODE_ENV !== 'production' && !token) return true;
   return false;
 }
 
@@ -143,7 +149,7 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
 
     // ---------------- ADMIN ROUTES ----------------
     if (target.includes('init-pair')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const body = await request.json().catch(() => ({}));
       const parsed = InitPairDeviceSchema.safeParse(body);
       if (!parsed.success) return json({ error: 'Validation error', details: parsed.error.format() }, 400);
@@ -152,7 +158,7 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('toggle-channel')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const body = await request.json().catch(() => ({}));
       const parsed = ToggleChannelSchema.safeParse(body);
       if (!parsed.success) return json({ error: 'Validation error', details: parsed.error.format() }, 400);
@@ -161,7 +167,7 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('revoke')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const body = await request.json().catch(() => ({}));
       if (!body.deviceId) return json({ error: 'deviceId is required' }, 400);
       const result = await revokeDevice(body.deviceId);
@@ -169,7 +175,7 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('regenerate-secret')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const body = await request.json().catch(() => ({}));
       if (!body.deviceId) return json({ error: 'deviceId is required' }, 400);
       const result = await regenerateDeviceSecret(body.deviceId);
@@ -177,13 +183,13 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('devices')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const devices = await listAdminDevices();
       return json(devices);
     }
 
     if (target.includes('pending') || target.includes('deposits/pending')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const pendingDeposits = await prisma.userDeposit.findMany({
         where: { status: 'WAITING_FOR_SMS' },
         orderBy: { createdAt: 'desc' },
@@ -193,7 +199,7 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('manual-match')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const body = await request.json().catch(() => ({}));
       const parsed = ManualMatchSchema.safeParse(body);
       if (!parsed.success) return json({ error: 'Validation error', details: parsed.error.format() }, 400);
@@ -203,7 +209,7 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('deposits/reject') || (target.includes('reject') && !target.includes('withdraw'))) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const body = await request.json().catch(() => ({}));
       const parsed = RejectDepositSchema.safeParse(body);
       if (!parsed.success) return json({ error: 'Validation error', details: parsed.error.format() }, 400);
@@ -213,7 +219,7 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('transactions')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const page = parseInt(url.searchParams.get('page') || '1', 10);
       const limit = parseInt(url.searchParams.get('limit') || '50', 10);
       const status = url.searchParams.get('status') || '';
@@ -252,20 +258,20 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('sim-pool')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const analytics = await getSimPoolAnalytics();
       return json(analytics);
     }
 
     if (target.includes('audit-logs')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const limit = parseInt(url.searchParams.get('limit') || '50', 10);
       const logs = await getAuditLogs(limit);
       return json(logs);
     }
 
     if (target.includes('simulate/sms')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const body = await request.json().catch(() => ({}));
       const { deviceId, provider, amount, trxId, senderNumber, rawMessage, simSlot } = body;
       const device = await prisma.adminDevice.findUnique({ where: { id: deviceId } });
@@ -286,7 +292,7 @@ async function handleRequest(request: Request, method: 'GET' | 'POST') {
     }
 
     if (target.includes('simulate/heartbeat')) {
-      if (!checkAdminAuth(request.headers, url)) return json({ error: 'Unauthorized: Admin key required' }, 401);
+      if (!(await checkAdminAuth(request.headers, url))) return json({ error: 'Unauthorized: Admin key required' }, 401);
       const body = await request.json().catch(() => ({}));
       const { deviceKey, batteryLevel, isCharging, networkType } = body;
       const result = await processHeartbeat(deviceKey, {

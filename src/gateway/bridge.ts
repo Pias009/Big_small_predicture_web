@@ -3,6 +3,7 @@ import { credit as walletCredit, balanceOf } from '../../api/_wallet.js';
 import { bumpStat, getProfile, track } from '../../api/_users.js';
 import { emitDepositEvent, type DepositRequest } from '../../api/deposit.js';
 import { applyFirstDepositBonus } from '../../api/referral.js';
+import { learnFromReview } from '../../api/_alerts.js';
 import { getGatewayIO } from './socket.js';
 
 let engineSyncCallback: ((userId: string, balance: number) => void) | null = null;
@@ -67,6 +68,8 @@ export async function syncBalanceToSiteWallet(
             await kv.set(`dep:r:${reqId}`, JSON.stringify(req));
             await kv.set(`dep:rv:${reqId}`, 'approved');
             matchedLegacyReq = req;
+            // The carrier SMS proves the payment was real: a clean example for the deposit model
+            await learnFromReview(kv, 'deposit', req.id, false, `Auto-matched via ${provider} SMS`);
           }
         } catch {
           // Ignore JSON parse error on legacy item
@@ -152,6 +155,7 @@ export async function syncRejectToSiteWallet(
           // Release TrxID lock so player can resubmit
           await kv.del(`dep:trx:${req.method}:${cleanTrx}`);
           await track(kv, userId, req.username, 'deposit_rejected', `${req.method} ৳${req.amount} · ${reason}`);
+          await learnFromReview(kv, 'deposit', req.id, true, `Gateway rejected: ${reason}`);
 
           emitDepositEvent({
             action: 'deposit_reviewed',

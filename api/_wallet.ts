@@ -28,7 +28,8 @@ export type LedgerType =
   | 'commission'
   | 'welcome'
   | 'referral_deposit_bonus'
-  | 'referral_deposit_commission';
+  | 'referral_deposit_commission'
+  | 'offer_bonus';
 
 export interface LedgerEntry {
   id: string;

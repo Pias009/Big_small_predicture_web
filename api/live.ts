@@ -15,10 +15,12 @@
  * would push the worst case over the cap are refused). Results can't be changed: they come from
  * the draw, the same for everyone.
  */
-import { adminDenied, adminProtected, getStore, isAdmin, metaFrom, storageProblem, type ClientMeta, type KV } from './_store.js';
+import { adminProtected, getStore, metaFrom, storageProblem, type ClientMeta, type KV } from './_store.js';
+import { authorizeAdmin } from './_adminAuth.js';
 import { authUser, balanceOf, credit, debit } from './_wallet.js';
-import { accrueAgent, bumpStat, getProfile, track, U, type UserProfile } from './_users.js';
+import { accrueAgent, bumpStat, getProfile, recordPlayerBet, track, U, type UserProfile } from './_users.js';
 import { drawDigit, drawSecret } from './draw.js';
+import { afterSettle, checkExposure } from './_alerts.js';
 import { maskName, payoutFor, summarize, type LiveBet, type LiveBoard, type StoredBet, type TableSettings } from '../src/live/board.js';
 import { getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from '../src/engine/wingo.js';
 import {
@@ -332,7 +334,7 @@ const settle = async (
     // The agent's share is booked on the result, so it follows what the player actually lost
     if (!players.has(b.userId)) players.set(b.userId, await getProfile(kv, b.userId));
     const player = players.get(b.userId);
-    if (player) await accrueAgent(kv, player, Math.round(b.amount * 100), Math.round(won * 100));
+    if (player) await accrueAgent(kv, player, Math.round(b.amount * 100), Math.round(won * 100), startMs);
   }
   const totals = summarize(bets);
   const paidOut = payoutFor(bets, digit);
@@ -353,9 +355,9 @@ const settle = async (
   };
   const todayKey = new Date(startMs).toISOString().slice(0, 10);
   const monthKey = new Date(startMs).toISOString().slice(0, 7);
-  await Promise.all([
+  const [, dayProfitCents] = await Promise.all([
     kv.incrby(K.profit, Math.round(profit * 100)),
-    kv.incrby(`live:profit:day:${todayKey}`, Math.round(profit * 100)),
+    kv.incrbyGet(`live:profit:day:${todayKey}`, Math.round(profit * 100)),
     kv.incrby(`live:profit:month:${monthKey}`, Math.round(profit * 100)),
     kv.incrby(`live:volume:day:${todayKey}`, Math.round(totals.amount * 100)),
     kv.incrby(`live:volume:month:${monthKey}`, Math.round(totals.amount * 100)),
@@ -365,6 +367,7 @@ const settle = async (
   await kv.lpush(K.audit(interval), JSON.stringify(row));
   await kv.ltrim(K.audit(interval), 0, 19);
   emitLiveEvent({ action: 'settled', interval, roundId });
+  await afterSettle(kv, { roundId, interval, bets, digit, pool: totals.amount, profit, dayProfit: dayProfitCents / 100, day: todayKey });
 };
 
 /** Settle one finished round from its id (`<interval>-<startMs>`); a no-op if it already was. */
@@ -495,8 +498,17 @@ const placeBet = async (kv: KV, input: Record<string, unknown>, meta: ClientMeta
     kv.del(K.board(p.id)),
     bumpStat(kv, userId, 'bets', 1),
     bumpStat(kv, userId, 'staked', stake),
+    recordPlayerBet(kv, { id, userId, username: name, interval, roundId: p.id, choice, amount, at: now }),
     track(kv, userId, name, 'bet', `${choice} ৳${amount} · ${interval}s`, meta),
   ]);
+  // Warn the admin when this round could cost the house more than their limit
+  const roundBets = [...placed, bet];
+  await checkExposure(kv, {
+    roundId: p.id,
+    interval,
+    pool: roundBets.reduce((s, b) => s + b.amount, 0),
+    worstPayout: worstPayout(roundBets),
+  });
   // Pay this player's earlier rounds now rather than on the next poll
   await settleOpenRounds(kv, userId);
   emitLiveEvent({ action: 'bet', interval, roundId: p.id });
@@ -675,8 +687,11 @@ export async function handleLive(method: string, action: string, input: Record<s
     if (method === 'POST' && action === 'bet') {
       return placeBet(kv, input, meta);
     }
-    if (method === 'POST' && action === 'settings') return isAdmin(adminKey) ? updateSettings(kv, input) : fail(401, adminDenied());
-    if (method === 'POST' && action === 'override') return isAdmin(adminKey) ? updateOverride(kv, input) : fail(401, adminDenied());
+    if (method === 'POST' && (action === 'settings' || action === 'override')) {
+      const auth = await authorizeAdmin(kv, adminKey, ['game', 'risk']);
+      if (!auth.ok) return fail(auth.status, auth.error);
+      return action === 'settings' ? updateSettings(kv, input) : updateOverride(kv, input);
+    }
     const interval = parseInterval(input.interval);
     if (method === 'GET' && action === 'board') {
       if (!interval) return fail(400, 'interval must be 30, 60, 180 or 300');
@@ -685,7 +700,8 @@ export async function handleLive(method: string, action: string, input: Record<s
       return ok(await buildBoard(kv, interval));
     }
     if (method === 'GET' && action === 'admin') {
-      if (!isAdmin(adminKey)) return fail(401, adminDenied());
+      const auth = await authorizeAdmin(kv, adminKey, ['game', 'risk', 'overview']);
+      if (!auth.ok) return fail(auth.status, auth.error);
       if (!interval) return fail(400, 'interval must be 30, 60, 180 or 300');
       return admin(kv, interval, kind);
     }

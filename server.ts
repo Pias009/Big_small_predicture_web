@@ -14,6 +14,11 @@ import { handleLive, onLiveEvent } from './api/live.ts';
 import { handleDeposit, onDepositEvent } from './api/deposit.ts';
 import { handleUsers } from './api/users.ts';
 import { handleAgent } from './api/agent.ts';
+import { handleAdmin } from './api/admin.ts';
+import { handleOffers } from './api/offers.ts';
+import { handleSupport } from './api/support.ts';
+import { handleAlerts } from './api/alerts.ts';
+import { onAlert } from './api/_alerts.ts';
 import { metaFrom, type ClientMeta } from './api/_store.ts';
 import { registerGatewaySocketServer } from './src/gateway/socket.ts';
 import { gatewayRouter } from './src/gateway/routes.ts';
@@ -42,6 +47,12 @@ onDepositEvent((event) => {
 // Broadcast instant live table, override, bet, and settings updates to all connected clients
 onLiveEvent((event) => {
   io.emit('LIVE_UPDATED', event);
+});
+
+// Tell open admin panels to refetch their alerts. Only a ping: players share these sockets,
+// so the alert itself is fetched over the authenticated /api/alerts.
+onAlert((alert) => {
+  io.emit('ALERTS_UPDATED', { at: alert.at });
 });
 
 app.use(express.json());
@@ -102,6 +113,10 @@ app.all('/api/live', route(handleLive)); // shared live table: bets, pools, play
 app.all('/api/deposit', route(handleDeposit)); // payment numbers, deposits and withdrawals
 app.all('/api/users', route(handleUsers)); // wallets, footprints and the admin's player controls
 app.all('/api/agent', route(handleAgent)); // agent logins, domains and their players' commission
+app.all('/api/admin', route(handleAdmin)); // unified login, RBAC roles and admin staff accounts
+app.all('/api/offers', route(handleOffers)); // bonus offers and who claimed them
+app.all('/api/support', route(handleSupport)); // support assistant chat and tickets
+app.all('/api/alerts', route(handleAlerts)); // admin alerts: money, big wins, house risk, ML scores
 
 // WebSocket Connection Management
 io.on('connection', (socket) => {

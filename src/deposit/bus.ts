@@ -59,6 +59,11 @@ if (typeof window !== 'undefined') {
         broadcastLiveChange(payload);
       }
     });
+    notifySocket.on('ALERTS_UPDATED', () => {
+      try {
+        window.dispatchEvent(new CustomEvent('apex_alerts_change'));
+      } catch {}
+    });
   } catch {
     /* fallback to BroadcastChannel */
   }
@@ -156,4 +161,10 @@ export const onLiveChange = (handler: (event: LiveBusEvent) => void): (() => voi
     window.removeEventListener('storage', onStorage);
     window.removeEventListener('apex_live_change', onLocal);
   };
+};
+
+/** The server raised an admin alert (Node server only; on Vercel the panel polls). */
+export const onAlertsChange = (handler: () => void): (() => void) => {
+  window.addEventListener('apex_alerts_change', handler);
+  return () => window.removeEventListener('apex_alerts_change', handler);
 };

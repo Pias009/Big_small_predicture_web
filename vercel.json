@@ -18,11 +18,23 @@
       "destination": "/api/gateway?endpoint=/api/v1/deposits/:path*"
     },
     {
-      "source": "/admin/:path*",
+      "source": "/piko-hq-7x9k",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/piko-hq-7x9k/:path*",
       "destination": "/index.html"
     },
     {
       "source": "/agent/:path*",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/portal",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/portal/:path*",
       "destination": "/index.html"
     }
   ]

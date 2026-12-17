@@ -13,6 +13,8 @@ import {
   Clock,
   CheckCircle2,
   ChevronRight,
+  Pause,
+  Play,
 } from 'lucide-react';
 import type {
   IntervalSeconds,
@@ -27,7 +29,7 @@ import type { LiveBoard } from '../live/board';
 import { periodOf } from '../engine/wingo';
 import { DEFAULT_HOUSE_RISK_SETTINGS } from '../engine/houseRiskEngine';
 import { tk } from '../admin/ui';
-import type { SharedTableProps } from './SharedTableControls';
+import { SharedTableControls, type SharedTableProps } from './SharedTableControls';
 
 interface AdminDashboardProps {
   activeInterval: IntervalSeconds;
@@ -82,7 +84,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   roundsAudit,
   activeOverride,
   onUpdateSettings,
+  onTogglePause,
   onForceOutcome,
+  sharedTable,
 }) => {
   // ---------------------------------------------------------------------------
   // 1. POOLS & EXPOSURE
@@ -269,19 +273,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           )}
 
-          {/* Market Bots Toggle */}
-          <button
-            type="button"
-            onClick={() => onUpdateSettings({ marketBotsEnabled: !settings.marketBotsEnabled })}
-            className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-bold cursor-pointer transition-colors ${
-              settings.marketBotsEnabled
-                ? 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
-                : 'border-slate-800 bg-slate-900 text-slate-500'
-            }`}
-          >
-            <Bot className="h-3.5 w-3.5" />
-            <span>BOTS: {settings.marketBotsEnabled ? 'ON' : 'OFF'}</span>
-          </button>
+          {/* Live Table Pause Toggle (clockMode) or Market Bots Toggle (local mode) */}
+          {sharedTable ? (
+            <button
+              type="button"
+              onClick={() => onTogglePause?.()}
+              className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-bold cursor-pointer transition-colors ${
+                sharedTable.settings?.paused?.[activeInterval]
+                  ? 'border-rose-500/60 bg-rose-950/60 text-rose-300'
+                  : 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
+              }`}
+            >
+              {sharedTable.settings?.paused?.[activeInterval] ? (
+                <Play className="h-3.5 w-3.5" />
+              ) : (
+                <Pause className="h-3.5 w-3.5" />
+              )}
+              <span>{sharedTable.settings?.paused?.[activeInterval] ? 'PAUSED · RESUME' : 'TABLE: OPEN'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ marketBotsEnabled: !settings.marketBotsEnabled })}
+              className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1 font-mono text-xs font-bold cursor-pointer transition-colors ${
+                settings.marketBotsEnabled
+                  ? 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
+                  : 'border-slate-800 bg-slate-900 text-slate-500'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5" />
+              <span>BOTS: {settings.marketBotsEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -805,6 +828,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </table>
         </div>
       </div>
+
+      {sharedTable && <SharedTableControls activeInterval={activeInterval} {...sharedTable} />}
     </div>
   );
 };

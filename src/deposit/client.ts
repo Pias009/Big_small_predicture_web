@@ -46,6 +46,7 @@ export interface WithdrawRequest {
   id: string;
   userId: string;
   username: string;
+  userRole?: 'player' | 'agent';
   method: DepositMethod;
   account: string;
   amount: number;
@@ -60,6 +61,8 @@ export interface TurnoverStatus {
   deposited: number;
   staked: number;
   multiplier: number;
+  /** Wagering owed on claimed offer bonuses, included in `required`. */
+  bonusWager?: number;
   required: number;
   remaining: number;
   progress: number;
@@ -75,6 +78,7 @@ export interface PlayerSnapshot {
   withdrawn: number;
   balance: number;
   status: 'active' | 'blocked';
+  role?: 'player' | 'agent';
   lastIp: string;
   turnoverRequired?: number;
   turnoverAchieved?: number;

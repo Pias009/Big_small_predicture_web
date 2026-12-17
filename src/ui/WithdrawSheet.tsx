@@ -66,7 +66,7 @@ export const WithdrawSheet: React.FC<{
           <p className="font-display text-2xl font-black tabular">{money(balance)}</p>
         </div>
 
-        {turnover && turnover.deposited > 0 && (
+        {turnover && turnover.required > 0 && (
           <div
             className={`rounded-2xl border p-3.5 transition-all ${
               turnover.unlocked
@@ -124,7 +124,9 @@ export const WithdrawSheet: React.FC<{
 
             {!turnover.unlocked && (
               <p className="mt-2 text-[11px] font-medium leading-tight text-amber-300/90">
-                Turnover multiplier: {turnover.multiplier}x · Wager {money(turnover.remaining, 0)} more in games to unlock withdrawals.
+                Turnover multiplier: {turnover.multiplier}x
+                {turnover.bonusWager ? ` · includes ${money(turnover.bonusWager, 0)} bonus wagering` : ''} · Wager {money(turnover.remaining, 0)} more in games to
+                unlock withdrawals.
               </p>
             )}
           </div>

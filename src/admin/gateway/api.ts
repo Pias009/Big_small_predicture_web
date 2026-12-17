@@ -97,10 +97,10 @@ export interface AuditLogDto {
 }
 
 const getAdminHeaders = (): Record<string, string> => {
-  const key = localStorage.getItem('apex_admin_key') || 'apex-secret-key';
+  const key = localStorage.getItem('apex_admin_key') || '';
   return {
     'Content-Type': 'application/json',
-    'x-admin-key': key,
+    ...(key ? { 'x-admin-key': key } : {}),
   };
 };
 

@@ -164,6 +164,21 @@ export const register = async (input: {
   if (findAccount(input.method, identifier)) {
     return { ok: false, field: input.method, message: `An account with this ${input.method} already exists` };
   }
+  try {
+    const chk = await fetch('/api/users?action=check-identifier', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method: input.method, identifier }),
+    });
+    if (chk.ok) {
+      const data = (await chk.json()) as { exists?: boolean };
+      if (data.exists) {
+        return { ok: false, field: input.method, message: `An account with this ${input.method} already exists` };
+      }
+    }
+  } catch {
+    /* offline / static fallback */
+  }
 
   const salt = toHex(randomBytes(16));
   const tail = identifier.replace(/\D/g, '').slice(-4) || identifier.split('@')[0].slice(0, 8);
@@ -196,14 +211,56 @@ export const login = async (input: {
   if (!input.password) return { ok: false, field: 'password', message: 'Enter your password' };
 
   const identifier = input.method === 'phone' ? normalizePhone(input.countryCode, input.phone) : normalizeEmail(input.email);
-  const account = findAccount(input.method, identifier);
-  // Same message for unknown account and wrong password
+  let account = findAccount(input.method, identifier);
   const fail: AuthResult = { ok: false, message: 'Incorrect account or password' };
-  if (!account) return fail;
-  if ((await hashPassword(input.password, account.salt)) !== account.passwordHash) return fail;
+  const localOk = account ? (await hashPassword(input.password, account.salt)) === account.passwordHash : false;
 
-  account.lastLoginAt = new Date().toISOString();
-  writeAccounts(readAccounts().map((a) => (a.id === account.id ? account : a)));
+  if (!localOk) {
+    try {
+      const res = await fetch('/api/users?action=player-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ method: input.method, identifier, password: input.password }),
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        return res.status === 403 && errData.error ? { ok: false, message: errData.error } : fail;
+      }
+      const srv = (await res.json()) as {
+        userId: string;
+        username: string;
+        method: LoginMethod;
+        phone?: string;
+        email?: string;
+        secret: string;
+        code?: string;
+        createdAt: string;
+      };
+      const salt = toHex(randomBytes(16));
+      const synced: Account = {
+        id: srv.userId,
+        username: srv.username,
+        method: srv.method,
+        ...(srv.phone ? { phone: srv.phone } : {}),
+        ...(srv.email ? { email: srv.email } : {}),
+        salt,
+        passwordHash: await hashPassword(input.password, salt),
+        createdAt: srv.createdAt || new Date().toISOString(),
+        lastLoginAt: new Date().toISOString(),
+        referral: { secret: srv.secret, joined: true, code: srv.code },
+      };
+      const existing = readAccounts().filter((a) => a.id !== synced.id);
+      writeAccounts([...existing, synced]);
+      account = synced;
+    } catch {
+      return fail;
+    }
+  } else if (account) {
+    account.lastLoginAt = new Date().toISOString();
+    writeAccounts(readAccounts().map((a) => (a.id === account!.id ? account! : a)));
+  }
+
+  if (!account) return fail;
   if (input.remember) {
     safe.set(local, LAST_ID_KEY, JSON.stringify({ method: input.method, countryCode: input.countryCode, value: input.method === 'phone' ? input.phone : identifier }));
   } else {
