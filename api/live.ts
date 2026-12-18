@@ -22,7 +22,7 @@ import { accrueAgent, bumpStat, getProfile, recordPlayerBet, track, U, type User
 import { drawDigit, drawSecret } from './draw.js';
 import { afterSettle, checkExposure } from './_alerts.js';
 import { maskName, payoutFor, summarize, type LiveBet, type LiveBoard, type StoredBet, type TableSettings } from '../src/live/board.js';
-import { getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from '../src/engine/wingo.js';
+import { colorsOf, getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from '../src/engine/wingo.js';
 import {
   DEFAULT_HOUSE_RISK_SETTINGS,
   initialRolling12hStats,
@@ -531,6 +531,47 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
     ...INTERVALS.map((i) => kv.lrange(K.audit(i))),
   ]);
   const bets = parseBets(current);
+  // Ensure we always return the immediately previous round's winning outcome (even with 0 bets)
+  const intervalAuditRaw = audits[INTERVALS.indexOf(interval)] ?? [];
+  const intervalAudits = intervalAuditRaw
+    .map((r) => {
+      try { return JSON.parse(r) as AuditRow; } catch { return null; }
+    })
+    .filter((x): x is AuditRow => !!x);
+  let prevAudit = intervalAudits.find((r) => r.roundId === p.prevId) ?? null;
+  let prevDigit: number;
+  let prevSettledBy: 'algorithm' | 'admin_override';
+  let prevPool = 0;
+  let prevPaidOut = 0;
+  let prevWinners = 0;
+  if (prevAudit) {
+    prevDigit = prevAudit.digit;
+    prevSettledBy = prevAudit.settledBy ?? 'algorithm';
+    prevPool = prevAudit.pool;
+    prevPaidOut = prevAudit.paidOut;
+    if (board.last?.roundId === p.prevId) {
+      prevWinners = board.last.winners;
+    } else if (prevPool > 0) {
+      const prevBets = parseBets(await kv.lrange(K.bets(p.prevId)));
+      prevWinners = new Set(prevBets.filter((b) => payoutFor([b], prevDigit) > 0).map((b) => b.userId)).size;
+    }
+  } else {
+    const resolvedPrev = await resolveRoundDigit(kv, interval, p.prevStart, []);
+    prevDigit = resolvedPrev.digit;
+    prevSettledBy = resolvedPrev.settledBy;
+  }
+  const previousRound = {
+    roundId: p.prevId,
+    interval,
+    startMs: p.prevStart,
+    digit: prevDigit,
+    side: (prevDigit >= 5 ? 'BIG' : 'SMALL') as 'BIG' | 'SMALL',
+    colors: colorsOf(prevDigit),
+    settledBy: prevSettledBy,
+    pool: prevPool,
+    paidOut: prevPaidOut,
+    winners: prevWinners,
+  };
   // Worst case for the house on each side of the draw
   const payouts = Array.from({ length: 10 }, (_, d) => payoutFor(bets, d));
   const liabilityBig = Math.max(...payouts.slice(5));
@@ -581,6 +622,7 @@ const admin = async (kv: KV, interval: Interval, kind: string): Promise<Result> 
     houseRisk: riskSettings,
     rolling12h: stats12h,
     board,
+    previousRound,
     override: activeOverride,
     suggestion: {
       choice: algoChoice,

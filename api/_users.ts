@@ -45,6 +45,7 @@ export type FootprintType =
   | 'withdraw_request'
   | 'withdraw_paid'
   | 'withdraw_rejected'
+  | 'withdraw_task'
   | 'referral'
   | 'offer'
   | 'adjust'

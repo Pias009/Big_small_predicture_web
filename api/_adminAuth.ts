@@ -24,6 +24,7 @@ export const ALL_ADMIN_SECTIONS = [
   'offers',
   'support',
   'testing',
+  'profit_split',
   'roles',
 ] as const;
 
@@ -319,6 +320,8 @@ export const resolveAdminIdentity = async (kv: KV, key: string | null | undefine
     isOwner: !!staff.isOwner,
   };
 };
+
+export const isSuperAdminIdentity = (who: AdminIdentity) => who.isMaster || who.isOwner || who.roleId === 'super-admin';
 
 export type AdminAuthCheck =
   | { ok: true; identity: AdminIdentity }

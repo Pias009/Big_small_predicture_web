@@ -87,6 +87,17 @@ export async function syncBalanceToSiteWallet(
       console.warn('Referral bonus processing error in gateway bridge:', refErr);
     }
 
+    // 5b. First-deposit offer bonus, on top of the referral bonus (offers only see deposit requests)
+    try {
+      if (matchedLegacyReq) {
+        const prof = await getProfile(kv, userId);
+        const { autoClaimFirstDepositOffers } = await import('../../api/offers.js');
+        await autoClaimFirstDepositOffers(kv, userId, prof?.username || matchedLegacyReq.username || 'Player', matchedLegacyReq.id);
+      }
+    } catch (offerErr) {
+      console.warn('First-deposit offer processing error in gateway bridge:', offerErr);
+    }
+
     // 6. Emit deposit event for real-time notification
     emitDepositEvent({
       action: 'deposit_reviewed',

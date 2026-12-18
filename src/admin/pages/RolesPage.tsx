@@ -50,12 +50,12 @@ const RoleDialog: React.FC<{ open: boolean; role: AdminRoleDto | null; onClose: 
   if (!open) return null;
 
   const toggle = (id: AdminSection) => {
-    if (isSuper) return;
+    if (isSuper || id === 'profit_split') return;
     setPerms((prev) => (prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]));
   };
 
   const selectAll = () => {
-    if (!isSuper) setPerms(ADMIN_SECTIONS_META.map((s) => s.id));
+    if (!isSuper) setPerms(ADMIN_SECTIONS_META.filter((s) => s.id !== 'profit_split').map((s) => s.id));
   };
   const clearAll = () => {
     if (!isSuper) setPerms([]);
@@ -132,7 +132,8 @@ const RoleDialog: React.FC<{ open: boolean; role: AdminRoleDto | null; onClose: 
                   <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">{group}</p>
                   <div className="grid gap-1.5">
                     {items.map((sec) => {
-                      const checked = perms.includes(sec.id);
+                      const lockedSuperSection = !isSuper && sec.id === 'profit_split';
+                      const checked = !lockedSuperSection && perms.includes(sec.id);
                       return (
                         <label
                           key={sec.id}
@@ -140,12 +141,12 @@ const RoleDialog: React.FC<{ open: boolean; role: AdminRoleDto | null; onClose: 
                             checked
                               ? 'border-emerald-500/40 bg-emerald-500/10'
                               : 'border-slate-800/80 bg-slate-900/60 hover:border-slate-700'
-                          } ${isSuper ? 'cursor-not-allowed opacity-80' : ''}`}
+                          } ${isSuper || lockedSuperSection ? 'cursor-not-allowed opacity-70' : ''}`}
                         >
                           <input
                             type="checkbox"
                             checked={checked}
-                            disabled={isSuper}
+                            disabled={isSuper || lockedSuperSection}
                             onChange={() => toggle(sec.id)}
                             className="sr-only"
                           />
@@ -159,7 +160,14 @@ const RoleDialog: React.FC<{ open: boolean; role: AdminRoleDto | null; onClose: 
                             <Check className="h-3 w-3" strokeWidth={3} />
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block text-xs font-semibold text-slate-100">{sec.label}</span>
+                            <span className="block text-xs font-semibold text-slate-100">
+                              {sec.label}
+                              {lockedSuperSection && (
+                                <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                                  Super Admin only
+                                </span>
+                              )}
+                            </span>
                             <span className="block text-[11px] text-slate-400">{sec.description}</span>
                           </span>
                         </label>

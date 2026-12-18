@@ -50,11 +50,29 @@ export interface WithdrawRequest {
   method: DepositMethod;
   account: string;
   amount: number;
-  status: 'pending' | 'paid' | 'rejected';
+  status: 'pending' | 'paid' | 'rejected' | 'task';
+  /** What the admin asked for instead of paying, when status is 'task'. */
+  task?: { wager: number; rounds: number; bonus: number };
   payoutTrx: string;
   note: string;
   createdAt: string;
   reviewedAt: string | null;
+}
+
+/** A task the admin set before the player may withdraw again: wager and/or bets, for an optional bonus. */
+export interface WithdrawTask {
+  id: string;
+  /** Taka to wager; 0 = no wagering condition. */
+  wager: number;
+  /** Bets to place; 0 = no bet-count condition. */
+  rounds: number;
+  /** Taka paid when done; 0 = none. */
+  bonus: number;
+  note: string;
+  progress: { staked: number; bets: number };
+  done: boolean;
+  createdAt: string;
+  completedAt: string | null;
 }
 
 export interface TurnoverStatus {
@@ -84,6 +102,8 @@ export interface PlayerSnapshot {
   turnoverAchieved?: number;
   turnoverMet?: boolean;
   turnoverMultiplier?: number;
+  /** The task the admin set on this player's withdrawals, if any. */
+  task?: WithdrawTask | null;
 }
 
 export interface MyDeposits {
@@ -93,6 +113,8 @@ export interface MyDeposits {
   unclaimed: number;
   limits: DepositLimits;
   turnover?: TurnoverStatus;
+  /** A withdrawal task the admin set; withdrawals wait until it is done. */
+  task?: WithdrawTask | null;
 }
 
 export interface DepositAdminData {
@@ -196,6 +218,12 @@ export const depositApi = {
   },
   reviewWithdraw: async (input: { id: string; approve: boolean; payoutTrx?: string; note?: string }, adminKey: string) => {
     const res = await call<{ withdrawal: WithdrawRequest }>('review-withdraw', { body: input, adminKey });
+    broadcastRequestChange({ action: 'withdraw_reviewed', id: res.withdrawal.id, userId: res.withdrawal.userId, username: res.withdrawal.username, status: res.withdrawal.status });
+    return res;
+  },
+  /** Hold a withdrawal behind a task instead of paying it: the amount goes back to the player's wallet. */
+  taskWithdraw: async (input: { id: string; wager: number; rounds: number; bonus: number; note?: string }, adminKey: string) => {
+    const res = await call<{ withdrawal: WithdrawRequest }>('withdraw-task', { body: input, adminKey });
     broadcastRequestChange({ action: 'withdraw_reviewed', id: res.withdrawal.id, userId: res.withdrawal.userId, username: res.withdrawal.username, status: res.withdrawal.status });
     return res;
   },

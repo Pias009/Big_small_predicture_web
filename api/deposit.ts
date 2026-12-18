@@ -20,6 +20,11 @@
  * admin rejects it; "paid" means the admin has sent the money and noted their transaction ID.
  *   POST ?action=withdraw         { userId, secret, username, method, account, amount }
  *   POST ?action=review-withdraw  header x-admin-key  { id, approve, payoutTrx?, note? }
+ *   POST ?action=withdraw-task    header x-admin-key  { id, wager?, rounds?, bonus?, note? }
+ *
+ * Instead of paying or rejecting, the admin can set the player a task: wager ৳X more and/or place
+ * N more bets, optionally for a ৳ bonus. The withdrawal goes back to the wallet, further withdrawals
+ * wait until the task is done, the bonus is paid on completion, and the player then asks again.
  *
  * A player proves who they are with the same per-account secret the referral service uses; the
  * first request for an account registers it. Storage: see _store.ts.
@@ -93,12 +98,47 @@ export interface WithdrawRequest {
   /** Number or wallet address to pay. */
   account: string;
   amount: number;
-  status: 'pending' | 'paid' | 'rejected';
+  status: 'pending' | 'paid' | 'rejected' | 'task';
+  /** What the admin asked for instead of paying, when status is 'task'. */
+  task?: { wager: number; rounds: number; bonus: number };
   /** The admin's own transaction ID once paid. */
   payoutTrx: string;
   note: string;
   createdAt: string;
   reviewedAt: string | null;
+}
+
+/** A condition the admin set on a player's withdrawals (see taskWithdraw). */
+export interface WithdrawTask {
+  id: string;
+  /** The withdrawal it was set on. */
+  withdrawalId: string;
+  /** Taka to wager from when the task was set; 0 = no wagering condition. */
+  wager: number;
+  /** Bets to place from when the task was set; 0 = no bet-count condition. */
+  rounds: number;
+  /** Taka credited when the task is done; 0 = none. */
+  bonus: number;
+  note: string;
+  /** The player's totals when the task was set: progress counts from here. */
+  baseStaked: number;
+  baseBets: number;
+  status: 'active' | 'done';
+  createdAt: string;
+  completedAt: string | null;
+}
+
+/** A task as the player and admin see it, with progress. */
+export interface WithdrawTaskView {
+  id: string;
+  wager: number;
+  rounds: number;
+  bonus: number;
+  note: string;
+  progress: { staked: number; bets: number };
+  done: boolean;
+  createdAt: string;
+  completedAt: string | null;
 }
 
 const K = {
@@ -114,6 +154,8 @@ const K = {
   withdrawals: 'wd:reqs',
   myWithdrawals: (userId: string) => `wd:u:${userId}`,
   withdrawReviewed: (id: string) => `wd:rv:${id}`,
+  task: (userId: string) => `wd:task:${userId}`,
+  taskPaid: (taskId: string) => `wd:taskpaid:${taskId}`,
 };
 
 const parse = <T>(raw: string | null | undefined): T | null => {
@@ -296,6 +338,67 @@ const readWithdrawals = async (kv: KV, ids: string[]) =>
 export const myWithdrawals = async (kv: KV, userId: string, limit = 20) =>
   (await readWithdrawals(kv, await kv.lrange(K.myWithdrawals(userId), -limit))).reverse();
 
+/* ------------------------------------------------------------------ withdrawal tasks */
+
+const readTask = async (kv: KV, userId: string) => parse<WithdrawTask>(await kv.get(K.task(userId)));
+
+const viewTask = (t: WithdrawTask, stats: { staked: number; bets: number } | undefined): WithdrawTaskView => {
+  const staked = t.status === 'done' ? t.wager : Math.max(0, Math.floor((stats?.staked ?? 0) - t.baseStaked));
+  const bets = t.status === 'done' ? t.rounds : Math.max(0, (stats?.bets ?? 0) - t.baseBets);
+  return {
+    id: t.id,
+    wager: t.wager,
+    rounds: t.rounds,
+    bonus: t.bonus,
+    note: t.note,
+    progress: { staked: Math.min(staked, t.wager), bets: Math.min(bets, t.rounds) },
+    done: t.status === 'done' || (staked >= t.wager && bets >= t.rounds),
+    createdAt: t.createdAt,
+    completedAt: t.completedAt,
+  };
+};
+
+/** The admin's view of players' tasks, without paying anything. */
+const taskViews = async (kv: KV, userIds: string[]) => {
+  const [tasks, stats] = await Promise.all([kv.mget(userIds.map(K.task)), statsOf(kv, userIds)]);
+  return tasks.map((raw, i) => {
+    const t = parse<WithdrawTask>(raw);
+    return t ? viewTask(t, stats[i]) : null;
+  });
+};
+
+/**
+ * The player's task with up-to-date progress. A task that has just been completed is marked done
+ * and its bonus paid, once. Returns null when the player has no task.
+ */
+const settleTask = async (kv: KV, userId: string): Promise<WithdrawTaskView | null> => {
+  const t = await readTask(kv, userId);
+  if (!t) return null;
+  const [stats] = await statsOf(kv, [userId]);
+  const view = viewTask(t, stats);
+  if (t.status === 'done' || !view.done) return view;
+  // Completed now: only the first caller pays the bonus
+  if (!(await kv.setnx(K.taskPaid(t.id), '1'))) return view;
+  const done: WithdrawTask = { ...t, status: 'done', completedAt: new Date().toISOString() };
+  await kv.set(K.task(userId), JSON.stringify(done));
+  const profile = await getProfile(kv, userId);
+  const username = profile?.username || 'Player';
+  if (t.bonus > 0) {
+    await walletCredit(kv, userId, t.bonus, 'withdraw_task_bonus', t.id, `Withdrawal task bonus ৳${t.bonus}`);
+    // Tells the app to announce it; the money is already in the wallet
+    await kv.incrby(K.pending(userId), t.bonus);
+  }
+  await track(kv, userId, username, 'withdraw_task', `Task done${t.bonus ? ` · bonus ৳${t.bonus} paid` : ''}: you can withdraw again`);
+  return viewTask(done, stats);
+};
+
+const taskRemaining = (t: WithdrawTaskView) => {
+  const parts: string[] = [];
+  if (t.progress.staked < t.wager) parts.push(`wager ৳${(t.wager - t.progress.staked).toLocaleString()} more`);
+  if (t.progress.bets < t.rounds) parts.push(`place ${(t.rounds - t.progress.bets).toLocaleString()} more bets`);
+  return parts.join(' and ');
+};
+
 const mine = async (kv: KV, userId: string) => {
   const [[stats], [bonusWager]] = await Promise.all([statsOf(kv, [userId]), bonusWagersOf(kv, [userId])]);
   const refConfig = await readReferralConfig(kv);
@@ -311,6 +414,7 @@ const mine = async (kv: KV, userId: string) => {
   return {
     requests: await myRequests(kv, userId),
     withdrawals: await myWithdrawals(kv, userId),
+    task: await settleTask(kv, userId),
     unclaimed: Number(await kv.get(K.pending(userId))) || 0,
     limits: limits(),
     turnover: {
@@ -449,6 +553,13 @@ const review = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
     } catch (bonusErr) {
       console.error('[deposit referral bonus error]', bonusErr);
     }
+    // First-deposit offer bonus, on top of the referral bonus (imported here: offers.ts imports this file)
+    try {
+      const { autoClaimFirstDepositOffers } = await import('./offers.js');
+      await autoClaimFirstDepositOffers(kv, req.userId, req.username, req.id);
+    } catch (offerErr) {
+      console.error('[deposit first-deposit offer error]', offerErr);
+    }
   } else {
     // A rejected transaction ID can be submitted again (e.g. after a typo in the amount)
     await kv.del(K.trx(req.method, req.trxId.toUpperCase()));
@@ -477,6 +588,12 @@ export const requestWithdrawal = async (kv: KV, input: Record<string, unknown>, 
 
   const profile = await getProfile(kv, userId);
   const userRole: 'player' | 'agent' = input.userRole === 'agent' || profile?.role === 'agent' ? 'agent' : 'player';
+
+  // A task the admin set on an earlier withdrawal must be done first
+  const task = userRole !== 'agent' ? await settleTask(kv, userId) : null;
+  if (task && !task.done) {
+    return fail(400, `Finish your withdrawal task first: ${taskRemaining(task)}.`);
+  }
 
   // Check deposit turnover requirement for players before creating withdrawal request
   if (userRole !== 'agent') {
@@ -521,6 +638,8 @@ export const requestWithdrawal = async (kv: KV, input: Record<string, unknown>, 
   await kv.set(K.withdrawal(id), JSON.stringify(w));
   await kv.rpush(K.withdrawals, id);
   await kv.rpush(K.myWithdrawals(userId), id);
+  // The completed task has done its job; this request goes to the admin like any other
+  if (task?.done) await kv.del(K.task(userId));
   await track(
     kv,
     userId,
@@ -559,15 +678,71 @@ const reviewWithdraw = async (kv: KV, input: Record<string, unknown>): Promise<R
   return ok({ withdrawal: done });
 };
 
+const intIn = (v: unknown, max: number) => {
+  const n = v === undefined || v === null || v === '' ? 0 : Number(v);
+  return Number.isInteger(n) && n >= 0 && n <= max ? n : -1;
+};
+
+/**
+ * Hold a player's withdrawal behind a task: the amount goes back to their wallet, and they can
+ * withdraw again once they have wagered `wager` taka and/or placed `rounds` bets from now on.
+ * `bonus` taka is paid when they finish. Replaces any task the player already had.
+ */
+const taskWithdraw = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const id = String(input.id ?? '');
+  const w = parse<WithdrawRequest>(await kv.get(K.withdrawal(id)));
+  if (!w) return fail(404, 'Withdrawal not found');
+  if (w.status !== 'pending') return fail(409, `This withdrawal was already ${w.status}`);
+  const profile = await getProfile(kv, w.userId);
+  if (w.userRole === 'agent' || profile?.role === 'agent') return fail(400, 'Tasks are for players, not agent payouts');
+
+  const wager = intIn(input.wager, 10_000_000);
+  const rounds = intIn(input.rounds, 100_000);
+  const bonus = intIn(input.bonus, 1_000_000);
+  if (wager < 0) return fail(400, 'The wager must be a whole amount of taka');
+  if (rounds < 0) return fail(400, 'The number of bets must be a whole number');
+  if (bonus < 0) return fail(400, 'The bonus must be a whole amount of taka');
+  if (!wager && !rounds) return fail(400, 'Set an amount to wager, a number of bets, or both');
+  const note = text(input.note, 140);
+
+  if (!(await kv.setnx(K.withdrawReviewed(id), 'task'))) return fail(409, 'This withdrawal was just reviewed');
+
+  const [stats] = await statsOf(kv, [w.userId]);
+  const now = new Date().toISOString();
+  const task: WithdrawTask = {
+    id: randomUUID(),
+    withdrawalId: id,
+    wager,
+    rounds,
+    bonus,
+    note,
+    baseStaked: stats?.staked ?? 0,
+    baseBets: stats?.bets ?? 0,
+    status: 'active',
+    createdAt: now,
+    completedAt: null,
+  };
+  await kv.set(K.task(w.userId), JSON.stringify(task));
+
+  const done: WithdrawRequest = { ...w, status: 'task', task: { wager, rounds, bonus }, note, reviewedAt: now };
+  await kv.set(K.withdrawal(id), JSON.stringify(done));
+  await walletCredit(kv, w.userId, w.amount, 'withdraw_refund', id, 'Withdrawal on hold: complete the task, then withdraw again');
+  const goal = [wager ? `wager ৳${wager.toLocaleString()}` : '', rounds ? `${rounds.toLocaleString()} bets` : ''].filter(Boolean).join(' + ');
+  await track(kv, w.userId, w.username, 'withdraw_task', `${w.method} ৳${w.amount} returned to wallet · task: ${goal}${bonus ? ` for ৳${bonus} bonus` : ''}${note ? ` · ${note}` : ''}`);
+  emitDepositEvent({ action: 'withdraw_reviewed', id: done.id, userId: w.userId, username: w.username, status: done.status });
+  return ok({ withdrawal: done });
+};
+
 /** What the admin needs to judge a request: the player's server-side money history. */
 const snapshots = async (kv: KV, userIds: string[]) => {
   const ids = [...new Set(userIds)];
   const refConfig = await readReferralConfig(kv);
-  const [stats, balances, profiles, bonusWagers] = await Promise.all([
+  const [stats, balances, profiles, bonusWagers, tasks] = await Promise.all([
     statsOf(kv, ids),
     balancesOf(kv, ids),
     Promise.all(ids.map((id) => getProfile(kv, id))),
     bonusWagersOf(kv, ids),
+    taskViews(kv, ids),
   ]);
   return Object.fromEntries(
     ids.map((id, i) => {
@@ -586,6 +761,7 @@ const snapshots = async (kv: KV, userIds: string[]) => {
           turnoverAchieved: stk,
           turnoverMet: stk >= req,
           turnoverMultiplier: refConfig.turnoverMultiplier,
+          task: tasks[i],
         },
       ];
     })
@@ -635,11 +811,11 @@ export async function handleDeposit(
 ): Promise<Result> {
   const { kv, kind } = getStore();
   try {
-    if (['admin', 'save-account', 'delete-account', 'review', 'review-withdraw'].includes(action)) {
+    if (['admin', 'save-account', 'delete-account', 'review', 'review-withdraw', 'withdraw-task'].includes(action)) {
       const required: ('requests' | 'payments' | 'overview')[] =
         action === 'save-account' || action === 'delete-account'
           ? ['payments']
-          : action === 'review' || action === 'review-withdraw'
+          : action === 'review' || action === 'review-withdraw' || action === 'withdraw-task'
             ? ['requests']
             : ['requests', 'payments', 'overview'];
       const auth = await authorizeAdmin(kv, adminKey, required);
@@ -648,6 +824,7 @@ export async function handleDeposit(
       if (action === 'save-account') return saveAccount(kv, input);
       if (action === 'delete-account') return deleteAccount(kv, input);
       if (action === 'review-withdraw') return reviewWithdraw(kv, input);
+      if (action === 'withdraw-task') return taskWithdraw(kv, input);
       return review(kv, input);
     }
 

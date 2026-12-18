@@ -63,7 +63,7 @@ import { AgentPlayerDrawer, BetResultBadge, digitColor } from './AgentPlayerDraw
 type AgentSection = 'overview' | 'players' | 'cashier' | 'games' | 'history' | 'wallet' | 'invites';
 
 const METHODS: WithdrawMethod[] = ['bKash', 'Nagad', 'USDT'];
-const STATUS_TONE = { pending: 'amber', paid: 'green', rejected: 'red' } as const;
+const STATUS_TONE = { pending: 'amber', paid: 'green', rejected: 'red', task: 'blue' } as const;
 const COUNTRY_CODES = ['+880', '+91', '+92', '+977', '+94', '+971', '+966', '+44', '+1'];
 const INTERVAL_LABEL: Record<number, string> = { 30: '30s', 60: '1m', 180: '3m', 300: '5m' };
 

@@ -695,6 +695,44 @@ const claim = async (
   }
 };
 
+/**
+ * Pay the first-deposit offer straight into the wallet when the player's first deposit is
+ * approved, so nobody misses it by not opening the Offers page. It stacks with the referral bonus
+ * (api/referral.ts). Offers that need a promo code are left for the player to claim. Runs the
+ * normal claim, so every rule (minimum deposit, budget, one bonus per deposit, once per player)
+ * still holds; offers the player can't claim are skipped. Returns the taka paid.
+ */
+export const autoClaimFirstDepositOffers = async (
+  kv: KV,
+  userId: string,
+  username: string,
+  /** The deposit request just approved: nothing is paid unless it is the player's first. */
+  depositId: string,
+): Promise<number> => {
+  const nowIso = new Date().toISOString();
+  const offers = (await readOffers(kv)).filter(
+    (o) => o.kind === "first_deposit" && !o.promoCode && visible(o, nowIso),
+  );
+  if (!offers.length) return 0;
+  if ((await playerCtx(kv, userId)).approved[0]?.id !== depositId) return 0;
+  let paid = 0;
+  for (const o of offers) {
+    const r = await claim(kv, userId, { offerId: o.id, username }, {
+      ip: "",
+      country: "",
+      device: "auto",
+    });
+    const amount =
+      r.status === 200 ? (r.body as { claim: OfferClaim }).claim.amount : 0;
+    if (amount > 0) {
+      paid += amount;
+      // Tells the app to announce it, like the referral bonus; the money is already in the wallet
+      await kv.incrby(`dep:p:${userId}`, amount);
+    }
+  }
+  return paid;
+};
+
 /* ------------------------------------------------------------------ admin */
 
 const readClaims = async (kv: KV, ids: string[]) =>

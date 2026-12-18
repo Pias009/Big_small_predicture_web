@@ -14,6 +14,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  PieChart,
   Shield,
   ShieldAlert,
   Share2,
@@ -41,6 +42,7 @@ import { RolesPage } from './pages/RolesPage';
 import { OffersPage } from './pages/OffersPage';
 import { SupportPage } from './pages/SupportPage';
 import { AlertsPage } from './pages/AlertsPage';
+import { ProfitSplitPage } from './pages/ProfitSplitPage';
 import { AlertCenter } from './AlertCenter';
 import { onRequestChange } from '../deposit/bus';
 
@@ -91,7 +93,10 @@ const NAV: { group: string; items: { id: AdminSection; label: string; icon: Reac
   },
   {
     group: 'Administration',
-    items: [{ id: 'roles' as const, label: 'Roles & Staff', icon: <Shield className="h-5 w-5" /> }],
+    items: [
+      { id: 'profit_split' as const, label: 'Daily 30% Cut', icon: <PieChart className="h-5 w-5" /> },
+      { id: 'roles' as const, label: 'Roles & Staff', icon: <Shield className="h-5 w-5" /> },
+    ],
   },
 ];
 const SECTIONS = NAV.flatMap((g) => g.items.map((i) => i.id));
@@ -234,7 +239,13 @@ const Shell: React.FC<{ game: React.ReactNode; onBack: () => void; gateMessage: 
     return () => document.removeEventListener('keydown', onKey);
   }, [menuOpen]);
 
-  const allowed = useMemo(() => new Set<AdminSection>(adminIdentity?.permissions ?? []), [adminIdentity]);
+  const isSuperAdmin = !!(adminIdentity?.isMaster || adminIdentity?.isOwner || adminIdentity?.roleId === 'super-admin');
+
+  const allowed = useMemo(() => {
+    const perms = new Set<AdminSection>(adminIdentity?.permissions ?? []);
+    if (!isSuperAdmin) perms.delete('profit_split');
+    return perms;
+  }, [adminIdentity, isSuperAdmin]);
 
   const filteredNav = useMemo(
     () =>
@@ -386,6 +397,7 @@ const Shell: React.FC<{ game: React.ReactNode; onBack: () => void; gateMessage: 
           {section === 'support' && allowed.has('support') && <SupportPage onUser={setUserId} />}
           {section === 'requests' && allowed.has('requests') && <RequestsPage onUser={setUserId} />}
           {section === 'testing' && allowed.has('testing') && <TestPlayersPage />}
+          {section === 'profit_split' && allowed.has('profit_split') && isSuperAdmin && <ProfitSplitPage />}
           {section === 'roles' && allowed.has('roles') && <RolesPage />}
           {section === 'gateway' && allowed.has('gateway') && (
             <>

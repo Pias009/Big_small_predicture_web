@@ -28,6 +28,7 @@ const FP: Record<string, { label: string; icon: React.ReactNode; cls: string }> 
   withdraw_request: { label: 'Withdrawal request', icon: <ArrowUpFromLine className="h-4 w-4" />, cls: 'text-rose-300 bg-rose-500/15' },
   withdraw_paid: { label: 'Withdrawal paid', icon: <CheckCircle2 className="h-4 w-4" />, cls: 'text-emerald-300 bg-emerald-500/15' },
   withdraw_rejected: { label: 'Withdrawal returned', icon: <XCircle className="h-4 w-4" />, cls: 'text-amber-300 bg-amber-500/15' },
+  withdraw_task: { label: 'Withdrawal task', icon: <Gift className="h-4 w-4" />, cls: 'text-sky-300 bg-sky-500/15' },
   referral: { label: 'Referral bonus', icon: <Gift className="h-4 w-4" />, cls: 'text-violet-300 bg-violet-500/15' },
   adjust: { label: 'Wallet adjusted', icon: <SlidersHorizontal className="h-4 w-4" />, cls: 'text-amber-300 bg-amber-500/15' },
   blocked: { label: 'Blocked', icon: <Ban className="h-4 w-4" />, cls: 'text-rose-300 bg-rose-500/15' },
@@ -125,7 +126,7 @@ const FILTERS = [
 type Filter = (typeof FILTERS)[number]['id'];
 const GROUP: Record<Exclude<Filter, 'all'>, string[]> = {
   account: ['register', 'login', 'visit'],
-  money: ['deposit_request', 'deposit_approved', 'deposit_rejected', 'withdraw_request', 'withdraw_paid', 'withdraw_rejected', 'referral'],
+  money: ['deposit_request', 'deposit_approved', 'deposit_rejected', 'withdraw_request', 'withdraw_paid', 'withdraw_rejected', 'withdraw_task', 'referral'],
   admin: ['adjust', 'blocked', 'unblocked', 'role'],
 };
 

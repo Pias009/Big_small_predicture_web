@@ -15,6 +15,7 @@ export type AdminSection =
   | 'offers'
   | 'support'
   | 'testing'
+  | 'profit_split'
   | 'roles';
 
 export interface SectionMeta {
@@ -39,6 +40,12 @@ export const ADMIN_SECTIONS_META: SectionMeta[] = [
   { id: 'offers', label: 'Offers & bonuses', group: 'Growth', description: 'Create deposit, first-deposit, turnover & other offers, and see who claimed them' },
   { id: 'support', label: 'Support tickets', group: 'Players', description: 'Answer tickets from the support assistant and see questions it could not answer' },
   { id: 'testing', label: 'Test players', group: 'Developer', description: 'Simulated player generator & E2E verification tools' },
+  {
+    id: 'profit_split',
+    label: 'Daily 30% Cut',
+    group: 'Administration',
+    description: 'Super Admin daily 30% profit cut (25% Super Admin + 5% Development)',
+  },
   { id: 'roles', label: 'Roles & Staff', group: 'Administration', description: 'Create roles with section permissions & manage admin logins' },
 ];
 
@@ -94,16 +101,64 @@ export type UnifiedLoginResponse =
       agent: { userId: string; username: string; email: string };
     };
 
+export interface ProfitCutSettlement {
+  day: string;
+  netProfit: number;
+  cutPool30: number;
+  superAdmin25: number;
+  dev5: number;
+  settledAt: string;
+  settledBy: string;
+  note: string;
+}
+
+export interface ProfitCutDayRow {
+  day: string;
+  volume: number;
+  bets: number;
+  houseProfit: number;
+  agentCommission: number;
+  netProfit: number;
+  cutPool30: number;
+  superAdmin25: number;
+  dev5: number;
+  retained70: number;
+  settlement: ProfitCutSettlement | null;
+}
+
+export interface ProfitCutReport {
+  today: ProfitCutDayRow;
+  rows: ProfitCutDayRow[];
+  summary: {
+    days: number;
+    todayKey: string;
+    totalNetProfit: number;
+    totalCut30: number;
+    totalSuperAdmin25: number;
+    totalDev5: number;
+    totalRetained70: number;
+    settledCut30: number;
+    settledSuperAdmin25: number;
+    settledDev5: number;
+    pendingCut30: number;
+    pendingSuperAdmin25: number;
+    pendingDev5: number;
+  };
+}
+
 export class AdminAuthError extends Error {
   constructor(message: string, public status: number) {
     super(message);
   }
 }
 
-const call = async <T>(action: string, init: { body?: unknown; adminKey?: string } = {}): Promise<T> => {
+const call = async <T>(
+  action: string,
+  init: { query?: Record<string, string>; body?: unknown; adminKey?: string } = {}
+): Promise<T> => {
   let res: Response;
   try {
-    res = await fetch(`/api/admin?${new URLSearchParams({ action })}`, {
+    res = await fetch(`/api/admin?${new URLSearchParams({ action, ...init.query })}`, {
       method: init.body ? 'POST' : 'GET',
       headers: {
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
@@ -144,4 +199,7 @@ export const adminAuthApi = {
     adminKey: string
   ) => call<{ staff: AdminStaffDto; token?: string }>('update-me', { body: input, adminKey }),
   deleteStaff: (id: string, adminKey: string) => call<{ deleted: string }>('delete-staff', { body: { id }, adminKey }),
+  profitCut: (days: number, adminKey: string) => call<ProfitCutReport>('profit-cut', { query: { days: String(days) }, adminKey }),
+  settleProfitCut: (input: { day: string; note?: string; undo?: boolean; days?: number }, adminKey: string) =>
+    call<ProfitCutReport>('profit-cut-settle', { body: input, adminKey }),
 };

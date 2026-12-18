@@ -26,7 +26,8 @@ import type {
   HouseRiskSettings,
 } from '../types/game';
 import type { LiveBoard } from '../live/board';
-import { periodOf } from '../engine/wingo';
+import type { PreviousRoundResult } from '../live/client';
+import { periodOf, type BallColor } from '../engine/wingo';
 import { DEFAULT_HOUSE_RISK_SETTINGS } from '../engine/houseRiskEngine';
 import { tk } from '../admin/ui';
 import { SharedTableControls, type SharedTableProps } from './SharedTableControls';
@@ -39,6 +40,7 @@ interface AdminDashboardProps {
   stats: PlatformStats;
   liveFeed?: AdminLiveFeedPayload;
   liveBoard?: LiveBoard | null;
+  previousRound?: PreviousRoundResult | null;
   roundsAudit: Round[];
   activeOverride?: { choice: Choice | 'GREEN' | 'RED' | 'VIOLET' | null; digit: number | null; color?: 'GREEN' | 'RED' | 'VIOLET' | null } | null;
   onUpdateSettings: (newSettings: Partial<GameSettings>) => void;
@@ -81,6 +83,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   stats,
   liveFeed,
   liveBoard,
+  previousRound,
   roundsAudit,
   activeOverride,
   onUpdateSettings,
@@ -205,6 +208,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const remainingSeconds = currentRound?.remaining_seconds ?? activeInterval;
   const isLocked = remainingSeconds <= 5;
   const currentPeriodStr = currentRound ? periodOf(currentRound) : `${activeInterval}s`;
+  const runningBoardId = liveBoard?.roundId || currentRound?.id || currentPeriodStr;
+  const countdownPct = Math.max(0, Math.min(100, Math.round((remainingSeconds / activeInterval) * 100)));
+  const prevWinNumMeta =
+    previousRound && previousRound.digit >= 0 && previousRound.digit <= 9 ? WINGO_NUMBERS[previousRound.digit] : null;
+  const prevPeriodStr = previousRound ? periodOf({ interval_seconds: previousRound.interval, starts_at: new Date(previousRound.startMs).toISOString() }) : null;
+  const colorPillStyle: Record<BallColor, string> = {
+    green: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+    red: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+    violet: 'border-purple-500/40 bg-purple-500/15 text-purple-300',
+  };
 
   return (
     <div className="space-y-4 font-sans text-slate-100">
@@ -304,6 +317,131 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <Bot className="h-3.5 w-3.5" />
               <span>BOTS: {settings.marketBotsEnabled ? 'ON' : 'OFF'}</span>
             </button>
+          )}
+        </div>
+      </div>
+
+      {/* ========================================================================= */}
+      {/* 1B. LIVE RUNNING BOARD + PREVIOUS BOARD WINNING RESULT (PUSH SECTION)     */}
+      {/* ========================================================================= */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        {/* Running Game Board & Counting Number */}
+        <div className="rounded-2xl border border-amber-500/25 bg-slate-950/85 p-3.5 sm:p-4 backdrop-blur-md shadow-lg space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-300">
+                Running Game Board ({activeInterval}s)
+              </span>
+            </div>
+            <span className="rounded-md border border-emerald-500/30 bg-emerald-950/40 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+              LIVE UPDATE
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[10px] font-mono uppercase text-slate-500">Current Board ID</div>
+              <div className="text-lg sm:text-xl font-black font-mono text-white tracking-tight truncate">
+                #{currentPeriodStr}
+              </div>
+              <div className="text-[11px] font-mono text-slate-400 truncate">ID: {runningBoardId}</div>
+            </div>
+
+            <div
+              className={`shrink-0 flex flex-col items-center justify-center rounded-xl border px-4 py-2 font-mono min-w-[92px] ${
+                isLocked
+                  ? 'border-rose-500/60 bg-rose-950/50 text-rose-300 animate-pulse'
+                  : 'border-amber-400/40 bg-amber-400/10 text-amber-300'
+              }`}
+            >
+              <span className="text-[9px] font-bold uppercase tracking-widest opacity-80">
+                {isLocked ? 'Locked' : 'Counting'}
+              </span>
+              <span className="text-2xl sm:text-3xl font-black tabular-nums leading-none mt-0.5">
+                {String(remainingSeconds).padStart(2, '0')}s
+              </span>
+            </div>
+          </div>
+
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-900 border border-white/[0.05]">
+            <div
+              className={`h-full transition-all duration-300 ${isLocked ? 'bg-rose-500' : 'bg-gradient-to-r from-emerald-400 to-amber-400'}`}
+              style={{ width: `${countdownPct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Previous Board Winning Result (Side, Color & Number) */}
+        <div className="rounded-2xl border border-white/[0.08] bg-slate-950/85 p-3.5 sm:p-4 backdrop-blur-md shadow-lg flex flex-col justify-between gap-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Trophy className="h-4 w-4 text-amber-400" />
+              <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-300">
+                Previous Board Winning Result
+              </span>
+            </div>
+            {previousRound ? (
+              <span
+                className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-bold border ${
+                  previousRound.settledBy === 'admin_override'
+                    ? 'border-amber-400/40 bg-amber-400/15 text-amber-300'
+                    : 'border-slate-700 bg-slate-900 text-slate-300'
+                }`}
+              >
+                {previousRound.settledBy === 'admin_override' ? 'MANUAL PUSH' : 'AUTO-AI'}
+              </span>
+            ) : null}
+          </div>
+
+          {previousRound && prevWinNumMeta ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${prevWinNumMeta.colorClass} text-white font-mono text-2xl font-black shadow-lg ring-2 ring-white/20`}
+                  title={`Winning Number ${previousRound.digit}`}
+                >
+                  {previousRound.digit}
+                </div>
+                <div className="min-w-0 font-mono">
+                  <div className="text-xs font-bold text-white truncate">
+                    #{prevPeriodStr}{' '}
+                    <span className="text-[10px] font-normal text-slate-400">({previousRound.roundId})</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-black border ${
+                        previousRound.side === 'BIG'
+                          ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                          : 'border-indigo-400/50 bg-indigo-500/20 text-indigo-300'
+                      }`}
+                    >
+                      SIDE: {previousRound.side}
+                    </span>
+                    {previousRound.colors.map((c) => (
+                      <span key={c} className={`rounded-md px-2 py-0.5 text-[11px] font-bold uppercase border ${colorPillStyle[c]}`}>
+                        {c}
+                      </span>
+                    ))}
+                    <span className="rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 text-[11px] font-black text-amber-300">
+                      NO: #{previousRound.digit}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-right font-mono text-[11px] text-slate-400">
+                <div>
+                  Pool: <strong className="text-slate-200">৳{previousRound.pool.toLocaleString()}</strong>
+                </div>
+                <div>
+                  Paid: <strong className="text-emerald-400">৳{previousRound.paidOut.toLocaleString()}</strong>
+                  {previousRound.winners > 0 ? ` (${previousRound.winners}w)` : ''}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="text-xs font-mono text-slate-500 py-3">Waiting for previous board data…</div>
           )}
         </div>
       </div>

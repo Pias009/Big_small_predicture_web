@@ -12,7 +12,8 @@ export type LedgerType =
   | 'welcome'
   | 'referral_deposit_bonus'
   | 'referral_deposit_commission'
-  | 'offer_bonus';
+  | 'offer_bonus'
+  | 'withdraw_task_bonus';
 
 export interface LedgerEntry {
   id: string;
@@ -247,4 +248,5 @@ export const LEDGER_LABEL: Record<LedgerType, string> = {
   referral_deposit_bonus: 'First deposit bonus',
   referral_deposit_commission: 'Referral deposit bonus',
   offer_bonus: 'Offer bonus',
+  withdraw_task_bonus: 'Withdrawal task bonus',
 };

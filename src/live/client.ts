@@ -1,5 +1,19 @@
 import type { BetPick, Choice, IntervalSeconds, HouseRiskSettings, Rolling12hStats } from '../types/game';
+import type { BallColor } from '../engine/wingo';
 import type { LiveBoard, TableSettings } from './board';
+
+export interface PreviousRoundResult {
+  roundId: string;
+  interval: IntervalSeconds;
+  startMs: number;
+  digit: number;
+  side: 'BIG' | 'SMALL';
+  colors: BallColor[];
+  settledBy: 'algorithm' | 'admin_override';
+  pool: number;
+  paidOut: number;
+  winners: number;
+}
 
 export interface LiveAuditRow {
   roundId: string;
@@ -25,6 +39,7 @@ export interface LiveAdminData {
   houseRisk?: HouseRiskSettings;
   rolling12h?: Rolling12hStats;
   board: LiveBoard;
+  previousRound?: PreviousRoundResult;
   override?: { choice: Choice | 'GREEN' | 'RED' | 'VIOLET' | null; digit: number | null; color?: 'GREEN' | 'RED' | 'VIOLET' | null } | null;
   suggestion?: {
     choice: Choice;

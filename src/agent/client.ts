@@ -38,7 +38,7 @@ export interface AgentWithdrawal {
   method: WithdrawMethod;
   account: string;
   amount: number;
-  status: 'pending' | 'paid' | 'rejected';
+  status: 'pending' | 'paid' | 'rejected' | 'task';
   payoutTrx: string;
   note: string;
   createdAt: string;

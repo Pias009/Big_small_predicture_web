@@ -24,9 +24,9 @@ import { AgentApp } from './agent/AgentApp';
 import { UnifiedControlLogin } from './components/UnifiedControlLogin';
 import { agentApi } from './agent/client';
 import { connectGame, LocalSocket, type GameSocket } from './engine/localSocket';
-import { liveApi, storedAdminKey, type LiveAdminData } from './live/client';
+import { liveApi, storedAdminKey, type LiveAdminData, type PreviousRoundResult } from './live/client';
 import { maskName, summarize, type LiveBoard } from './live/board';
-import { FIXED_ODDS, payoutMultiplier, periodOf, pickLabel, getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from './engine/wingo';
+import { colorsOf, FIXED_ODDS, payoutMultiplier, periodOf, pickLabel, getBetCategory, MAX_BET_CATEGORIES_PER_ROUND } from './engine/wingo';
 import { getAccount, getAccountReferral, getSession, logout, maskedContact, updateAccountReferral, type Session } from './auth/auth';
 import { pendingRef, referralApi, ReferralError, type ReferralProfile } from './referral/client';
 import { depositApi, type MyDeposits } from './deposit/client';
@@ -287,6 +287,9 @@ export default function App() {
         setLiveBets((prev) => prev.filter((b) => b.intervalSeconds !== r.interval_seconds));
         setRounds((prev) => ({ ...prev, [r.interval_seconds]: r }));
         setTimers((prev) => ({ ...prev, [r.interval_seconds]: r.remaining_seconds }));
+        if (clockModeRef.current && routeRef.current === 'admin' && r.interval_seconds === intervalRef.current) {
+          pollNow.current();
+        }
       });
 
       socket.on('ODDS_UPDATE', (p: OddsUpdatePayload) => {
@@ -897,6 +900,26 @@ export default function App() {
                 stats={adminView.stats}
                 liveFeed={adminView.feed}
                 liveBoard={liveBoard}
+                previousRound={(() => {
+                  if (clockMode && liveAdmin?.previousRound && liveAdmin.previousRound.interval === activeInterval) {
+                    return liveAdmin.previousRound;
+                  }
+                  const prev = history[activeInterval]?.[0] ?? adminView.audit[0];
+                  if (!prev || prev.winning_digit === null || prev.winning_digit === undefined) return null;
+                  const digit = prev.winning_digit;
+                  return {
+                    roundId: prev.id,
+                    interval: prev.interval_seconds,
+                    startMs: Date.parse(prev.starts_at) || Date.now(),
+                    digit,
+                    side: digit >= 5 ? 'BIG' : 'SMALL',
+                    colors: colorsOf(digit),
+                    settledBy: prev.settled_by === 'admin_override' ? 'admin_override' : 'algorithm',
+                    pool: (prev.total_big_pool || 0) + (prev.total_small_pool || 0),
+                    paidOut: 0,
+                    winners: 0,
+                  } satisfies PreviousRoundResult;
+                })()}
                 roundsAudit={adminView.audit}
                 activeOverride={activeOverride}
                 onUpdateSettings={async (s) => {

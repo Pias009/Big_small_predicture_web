@@ -40,6 +40,7 @@ import {
   getRole,
   getStaff,
   isMasterAdminKey,
+  isSuperAdminIdentity,
   listRoles,
   listStaff,
   normAdminEmail,
@@ -194,7 +195,8 @@ const saveRoleHandler = async (kv: KV, input: Record<string, unknown>): Promise<
   const name = text(input.name, 40);
   const description = text(input.description, 160);
   if (!name) return fail(400, 'Enter a role name');
-  const permissions = sanitizeSections(input.permissions);
+  const rawPerms = sanitizeSections(input.permissions);
+  const permissions = id === 'super-admin' ? [...ALL_ADMIN_SECTIONS] : rawPerms.filter((p) => p !== 'profit_split');
   if (permissions.length === 0) return fail(400, 'Select at least one section permission');
 
   const roles = await listRoles(kv);
@@ -348,6 +350,190 @@ const deleteStaffHandler = async (kv: KV, input: Record<string, unknown>, actorI
   return ok({ deleted: id });
 };
 
+/* ------------------------------------------------------------------ super admin daily 30% cut & 5% dev split */
+
+const CUT_SETTLED_KEY = (day: string) => `adm:cut:settled:${day}`;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+interface CutSettlementRecord {
+  day: string;
+  netProfit: number;
+  cutPool30: number;
+  superAdmin25: number;
+  dev5: number;
+  settledAt: string;
+  settledBy: string;
+  note: string;
+}
+
+const recentDays = (count: number): string[] => {
+  const out: string[] = [];
+  const base = new Date();
+  base.setUTCHours(0, 0, 0, 0);
+  for (let i = 0; i < count; i++) {
+    const d = new Date(base.getTime() - i * 86_400_000);
+    out.push(d.toISOString().slice(0, 10));
+  }
+  return out;
+};
+
+const computeDaySplit = (
+  day: string,
+  houseProfit: number,
+  agentCommission: number,
+  volume: number,
+  bets: number,
+  settlement: CutSettlementRecord | null
+) => {
+  const netProfit = round2(houseProfit - agentCommission);
+  const allocatable = Math.max(0, netProfit);
+  // 30% total daily cut from daily net profit; 5% of total daily net profit goes to development (25% Super Admin + 5% Dev = 30%)
+  const cutPool30 = round2(allocatable * 0.3);
+  const dev5 = round2(allocatable * 0.05);
+  const superAdmin25 = round2(cutPool30 - dev5);
+  const retained70 = round2(allocatable - cutPool30);
+  return {
+    day,
+    volume: round2(volume),
+    bets,
+    houseProfit: round2(houseProfit),
+    agentCommission: round2(agentCommission),
+    netProfit,
+    cutPool30,
+    superAdmin25,
+    dev5,
+    retained70,
+    settlement,
+  };
+};
+
+const loadAuditFallbackByDay = async (kv: KV) => {
+  const lists = await Promise.all([30, 60, 180, 300].map((i) => kv.lrange(`live:audit:${i}`, 0, 50)));
+  const map = new Map<string, { profit: number; volume: number; bets: number }>();
+  for (const raw of lists.flat()) {
+    try {
+      const r = JSON.parse(raw) as { startMs: number; profit?: number; pool?: number; bets?: number };
+      const day = new Date(r.startMs).toISOString().slice(0, 10);
+      const cur = map.get(day) ?? { profit: 0, volume: 0, bets: 0 };
+      cur.profit += Number(r.profit) || 0;
+      cur.volume += Number(r.pool) || 0;
+      cur.bets += Number(r.bets) || 0;
+      map.set(day, cur);
+    } catch {
+      /* ignore corrupt audit item */
+    }
+  }
+  return map;
+};
+
+const getProfitCutHandler = async (kv: KV, daysRaw: unknown): Promise<Result> => {
+  const count = Math.min(60, Math.max(7, Math.floor(Number(daysRaw) || 14)));
+  const days = recentDays(count);
+  const [profitsRaw, commsRaw, volsRaw, countsRaw, settledRaw, auditByDay] = await Promise.all([
+    kv.mget(days.map((d) => `live:profit:day:${d}`)),
+    kv.mget(days.map((d) => `live:agent_comm:day:${d}`)),
+    kv.mget(days.map((d) => `live:volume:day:${d}`)),
+    kv.mget(days.map((d) => `live:count:day:${d}`)),
+    kv.mget(days.map((d) => CUT_SETTLED_KEY(d))),
+    loadAuditFallbackByDay(kv),
+  ]);
+
+  const rows = days.map((day, idx) => {
+    const pCents = profitsRaw[idx];
+    const fb = auditByDay.get(day);
+    const houseProfit = pCents != null ? (Number(pCents) || 0) / 100 : (fb?.profit ?? 0);
+    const agentCommission = (Number(commsRaw[idx]) || 0) / 100;
+    const volume = volsRaw[idx] != null ? (Number(volsRaw[idx]) || 0) / 100 : (fb?.volume ?? 0);
+    const bets = countsRaw[idx] != null ? Number(countsRaw[idx]) || 0 : (fb?.bets ?? 0);
+    let settlement: CutSettlementRecord | null = null;
+    if (settledRaw[idx]) {
+      try { settlement = JSON.parse(settledRaw[idx]!) as CutSettlementRecord; } catch {}
+    }
+    return computeDaySplit(day, houseProfit, agentCommission, volume, bets, settlement);
+  });
+
+  const summary = rows.reduce(
+    (acc, r) => {
+      acc.totalNetProfit = round2(acc.totalNetProfit + r.netProfit);
+      acc.totalCut30 = round2(acc.totalCut30 + r.cutPool30);
+      acc.totalSuperAdmin25 = round2(acc.totalSuperAdmin25 + r.superAdmin25);
+      acc.totalDev5 = round2(acc.totalDev5 + r.dev5);
+      acc.totalRetained70 = round2(acc.totalRetained70 + r.retained70);
+      if (r.settlement) {
+        acc.settledCut30 = round2(acc.settledCut30 + r.settlement.cutPool30);
+        acc.settledSuperAdmin25 = round2(acc.settledSuperAdmin25 + r.settlement.superAdmin25);
+        acc.settledDev5 = round2(acc.settledDev5 + r.settlement.dev5);
+      } else {
+        acc.pendingCut30 = round2(acc.pendingCut30 + r.cutPool30);
+        acc.pendingSuperAdmin25 = round2(acc.pendingSuperAdmin25 + r.superAdmin25);
+        acc.pendingDev5 = round2(acc.pendingDev5 + r.dev5);
+      }
+      return acc;
+    },
+    {
+      days: count,
+      todayKey: days[0],
+      totalNetProfit: 0,
+      totalCut30: 0,
+      totalSuperAdmin25: 0,
+      totalDev5: 0,
+      totalRetained70: 0,
+      settledCut30: 0,
+      settledSuperAdmin25: 0,
+      settledDev5: 0,
+      pendingCut30: 0,
+      pendingSuperAdmin25: 0,
+      pendingDev5: 0,
+    }
+  );
+
+  return ok({ today: rows[0], rows, summary });
+};
+
+const settleProfitCutHandler = async (kv: KV, input: Record<string, unknown>, actor: AdminIdentity): Promise<Result> => {
+  const day = text(input.day, 16);
+  if (!DAY_RE.test(day)) return fail(400, 'Invalid date (YYYY-MM-DD required)');
+  const todayKey = new Date().toISOString().slice(0, 10);
+  if (day > todayKey) return fail(400, 'Cannot settle a future date');
+
+  if (input.undo) {
+    await kv.del(CUT_SETTLED_KEY(day));
+    return getProfitCutHandler(kv, input.days);
+  }
+
+  const [pRaw, cRaw, vRaw, bRaw, auditByDay] = await Promise.all([
+    kv.get(`live:profit:day:${day}`),
+    kv.get(`live:agent_comm:day:${day}`),
+    kv.get(`live:volume:day:${day}`),
+    kv.get(`live:count:day:${day}`),
+    loadAuditFallbackByDay(kv),
+  ]);
+  const fb = auditByDay.get(day);
+  const houseProfit = pRaw != null ? (Number(pRaw) || 0) / 100 : (fb?.profit ?? 0);
+  const agentCommission = (Number(cRaw) || 0) / 100;
+  const split = computeDaySplit(
+    day,
+    houseProfit,
+    agentCommission,
+    vRaw != null ? (Number(vRaw) || 0) / 100 : (fb?.volume ?? 0),
+    bRaw != null ? Number(bRaw) || 0 : (fb?.bets ?? 0),
+    null
+  );
+  const record: CutSettlementRecord = {
+    day,
+    netProfit: split.netProfit,
+    cutPool30: split.cutPool30,
+    superAdmin25: split.superAdmin25,
+    dev5: split.dev5,
+    settledAt: new Date().toISOString(),
+    settledBy: actor.username || actor.loginId,
+    note: text(input.note, 140),
+  };
+  await kv.set(CUT_SETTLED_KEY(day), JSON.stringify(record));
+  return getProfitCutHandler(kv, input.days);
+};
+
 /* ------------------------------------------------------------------ route */
 
 export async function handleAdmin(
@@ -376,6 +562,15 @@ export async function handleAdmin(
       const auth = await authorizeAdmin(kv, adminKey, undefined, true);
       if (!auth.ok) return fail(auth.status, auth.error);
       return updateMeHandler(kv, input, auth.identity);
+    }
+
+    if (action === 'profit-cut' || action === 'profit-cut-settle') {
+      const auth = await authorizeAdmin(kv, adminKey, ['profit_split'], true);
+      if (!auth.ok) return fail(auth.status, auth.error);
+      if (!isSuperAdminIdentity(auth.identity)) return fail(403, 'Only Super Admin can access the daily 30% cut');
+      if (method === 'GET' && action === 'profit-cut') return getProfitCutHandler(kv, input.days);
+      if (method === 'POST' && action === 'profit-cut-settle') return settleProfitCutHandler(kv, input, auth.identity);
+      return fail(400, 'Unknown action');
     }
 
     const auth = await authorizeAdmin(kv, adminKey, ['roles'], true);

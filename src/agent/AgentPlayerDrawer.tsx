@@ -277,8 +277,8 @@ export const AgentPlayerDrawer: React.FC<{
                           {w.account} · {when(w.createdAt)}
                         </span>
                       </span>
-                      <Badge tone={w.status === 'paid' ? 'green' : w.status === 'pending' ? 'amber' : 'red'}>
-                        {w.status === 'paid' ? `Paid ${w.payoutTrx}` : w.status}
+                      <Badge tone={w.status === 'paid' ? 'green' : w.status === 'pending' ? 'amber' : w.status === 'task' ? 'blue' : 'red'}>
+                        {w.status === 'paid' ? `Paid ${w.payoutTrx}` : w.status === 'task' ? 'Task set' : w.status}
                       </Badge>
                     </li>
                   ))}

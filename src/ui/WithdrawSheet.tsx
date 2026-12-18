@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertCircle, CheckCircle2, Clock3, Loader2, XCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Clock3, Loader2, Target, XCircle } from 'lucide-react';
 import { Sheet } from './Sheet';
 import { money, CURRENCY } from './format';
 import { depositApi, type DepositCredentials, type DepositMethod, type MyDeposits, type WithdrawRequest } from '../deposit/client';
@@ -10,7 +10,25 @@ const STATUS: Record<WithdrawRequest['status'], { label: (w: WithdrawRequest) =>
   pending: { label: () => 'Being processed', cls: 'text-gold-300', icon: <Clock3 className="h-4 w-4" /> },
   paid: { label: (w) => (w.payoutTrx ? `Paid · ${w.payoutTrx}` : 'Paid'), cls: 'text-green-400', icon: <CheckCircle2 className="h-4 w-4" /> },
   rejected: { label: (w) => (w.note ? `Returned: ${w.note}` : 'Returned to wallet'), cls: 'text-red-400', icon: <XCircle className="h-4 w-4" /> },
+  task: { label: () => 'Returned · finish the task first', cls: 'text-sky-400', icon: <Target className="h-4 w-4" /> },
 };
+
+const pct = (n: number, of: number) => (of > 0 ? Math.min(100, Math.round((n / of) * 100)) : 100);
+
+const Bar: React.FC<{ label: string; value: string; percent: number; done: boolean }> = ({ label, value, percent, done }) => (
+  <div>
+    <div className="mb-1 flex justify-between text-xs">
+      <span className="text-white/70">{label}</span>
+      <span className="font-bold tabular text-white">{value}</span>
+    </div>
+    <div className="h-2 w-full overflow-hidden rounded-full bg-black/40">
+      <div
+        className={`h-full rounded-full transition-all duration-500 ${done ? 'bg-gradient-to-r from-emerald-500 to-green-400' : 'bg-gradient-to-r from-sky-500 to-cyan-400'}`}
+        style={{ width: `${Math.max(3, percent)}%` }}
+      />
+    </div>
+  </div>
+);
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -57,6 +75,8 @@ export const WithdrawSheet: React.FC<{
 
   const turnover = mine?.turnover;
   const turnoverUnlocked = turnover ? turnover.unlocked : true;
+  const task = mine?.task ?? null;
+  const taskOpen = !!task && !task.done;
 
   return (
     <Sheet open={open} onClose={onClose} title="Withdraw">
@@ -65,6 +85,48 @@ export const WithdrawSheet: React.FC<{
           <p className="text-sm font-medium text-white/85">Available to withdraw</p>
           <p className="font-display text-2xl font-black tabular">{money(balance)}</p>
         </div>
+
+        {task && (
+          <div
+            className={`rounded-2xl border p-3.5 ${
+              task.done ? 'border-emerald-500/30 bg-emerald-950/20 text-emerald-200' : 'border-sky-500/40 bg-sky-950/30 text-sky-100 shadow-md'
+            }`}
+          >
+            <div className="mb-2 flex items-center gap-2">
+              {task.done ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" /> : <Target className="h-4 w-4 shrink-0 text-sky-300" />}
+              <span className="text-xs font-bold uppercase tracking-wider">{task.done ? 'Task complete' : 'Complete this task to withdraw'}</span>
+              {task.bonus > 0 && (
+                <span className="ml-auto rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-bold text-amber-300">
+                  {task.done ? `+${money(task.bonus, 0)} paid` : `+${money(task.bonus, 0)} bonus`}
+                </span>
+              )}
+            </div>
+            {task.note && <p className="mb-2.5 text-xs text-white/80">{task.note}</p>}
+            <div className="space-y-2">
+              {task.wager > 0 && (
+                <Bar
+                  label="Wager"
+                  value={`${money(task.progress.staked, 0)} / ${money(task.wager, 0)}`}
+                  percent={pct(task.progress.staked, task.wager)}
+                  done={task.progress.staked >= task.wager}
+                />
+              )}
+              {task.rounds > 0 && (
+                <Bar
+                  label="Bets"
+                  value={`${task.progress.bets.toLocaleString()} / ${task.rounds.toLocaleString()}`}
+                  percent={pct(task.progress.bets, task.rounds)}
+                  done={task.progress.bets >= task.rounds}
+                />
+              )}
+            </div>
+            <p className="mt-2 text-[11px] font-medium leading-tight text-white/70">
+              {task.done
+                ? 'Well done! You can request your withdrawal again now.'
+                : 'Your withdrawal amount is back in your wallet. Play to finish the task, then request your withdrawal again.'}
+            </p>
+          </div>
+        )}
 
         {turnover && turnover.required > 0 && (
           <div
@@ -197,11 +259,13 @@ export const WithdrawSheet: React.FC<{
             The amount leaves your wallet now and is sent to you after a check, usually within a few hours. If we can't pay it, it comes back to your wallet.
           </p>
           <button
-            disabled={!player || !amountOk || !account.trim() || busy || waiting >= 2 || !turnoverUnlocked}
+            disabled={!player || !amountOk || !account.trim() || busy || waiting >= 2 || !turnoverUnlocked || taskOpen}
             className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-b from-red-500 to-red-600 text-lg font-extrabold text-white disabled:opacity-50"
           >
             {busy && <Loader2 className="h-5 w-5 animate-spin" />}
-            {!turnoverUnlocked
+            {taskOpen
+              ? 'Finish the task to withdraw'
+              : !turnoverUnlocked
               ? `Turnover Incomplete (${money(turnover?.remaining ?? 0, 0)} left)`
               : waiting >= 2
                 ? 'Wait for your pending withdrawals'
