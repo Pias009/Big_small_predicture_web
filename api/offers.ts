@@ -3,6 +3,7 @@
  *
  * Kinds of offer:
  *   first_deposit  bonus on the player's first approved deposit (once per player)
+ *   nth_deposit    bonus on the player's 2nd, 3rd, … approved deposit (`depositNumber`, once per player)
  *   deposit        bonus on an approved deposit made while the offer runs (reload bonus)
  *   turnover       join, then wager `target` taka to unlock the bonus
  *   cashback       join, then get a share of the net loss since joining (at least `target`)
@@ -49,6 +50,7 @@ import { myRequests, type DepositRequest } from "./deposit.js";
 
 export const OFFER_KINDS = [
   "first_deposit",
+  "nth_deposit",
   "deposit",
   "turnover",
   "cashback",
@@ -70,6 +72,8 @@ export interface Offer {
   minDeposit: number;
   /** Turnover: taka to wager after joining. Cashback: smallest net loss that pays. */
   target: number;
+  /** Deposit-ladder offers: which approved deposit pays (1 = first, 2 = second, …); 0 for other kinds. */
+  depositNumber?: number;
   /** The bonus × this must be wagered before the player can withdraw; 0 = none. */
   wagerMultiplier: number;
   /** Claims one player may make; 0 = unlimited. Always 1 for first-deposit offers. */
@@ -158,6 +162,21 @@ const num = (v: unknown) => {
   return Number.isFinite(n) ? n : 0;
 };
 const money = (n: number) => `৳${Math.round(n).toLocaleString("en-US")}`;
+/** 1 → "1st", 2 → "2nd", 13 → "13th". */
+export const ordinal = (n: number) => {
+  const t = n % 100;
+  if (t >= 11 && t <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+};
+/** Which approved deposit a ladder offer pays on; 0 when the offer is not a ladder step. */
+const depositNumberOf = (o: Pick<Offer, "kind" | "depositNumber">) =>
+  o.kind === "first_deposit"
+    ? 1
+    : o.kind === "nth_deposit"
+      ? Math.max(2, Math.floor(o.depositNumber ?? 2))
+      : 0;
+const isOncePerPlayer = (kind: OfferKind) =>
+  kind === "first_deposit" || kind === "nth_deposit";
 const normCode = (v: unknown) =>
   String(v ?? "")
     .toUpperCase()
@@ -183,6 +202,7 @@ const readOffers = async (kv: KV): Promise<Offer[]> =>
 
 const KIND_LABEL: Record<OfferKind, string> = {
   first_deposit: "First deposit",
+  nth_deposit: "Deposit ladder",
   deposit: "Deposit",
   turnover: "Turnover",
   cashback: "Cashback",
@@ -217,6 +237,10 @@ const saveOffer = async (
   const target = Math.max(0, Math.round(num(src.target)));
   if (kind === "turnover" && !(target > 0))
     return fail(400, "Set how much the player must wager");
+  const depositNumber =
+    kind === "first_deposit" ? 1 : kind === "nth_deposit" ? Math.floor(num(src.depositNumber)) : 0;
+  if (kind === "nth_deposit" && !(depositNumber >= 2 && depositNumber <= 100))
+    return fail(400, "Choose which deposit pays: the 2nd up to the 100th");
 
   const startsAt = isoOrNull(src.startsAt);
   const endsAt = isoOrNull(src.endsAt);
@@ -243,9 +267,9 @@ const saveOffer = async (
     maxBonus: Math.max(0, Math.round(num(src.maxBonus))),
     minDeposit: Math.max(0, Math.round(num(src.minDeposit))),
     target,
+    depositNumber,
     wagerMultiplier,
-    maxClaimsPerUser:
-      kind === "first_deposit"
+    maxClaimsPerUser: isOncePerPlayer(kind)
         ? 1
         : Math.max(0, Math.floor(num(src.maxClaimsPerUser))),
     totalBudget: Math.max(0, Math.round(num(src.totalBudget))),
@@ -393,34 +417,42 @@ const statusOf = async (
   };
 
   switch (o.kind) {
-    case "first_deposit": {
-      const first = ctx.approved[0];
-      if (!first)
+    case "first_deposit":
+    case "nth_deposit": {
+      const n = depositNumberOf(o);
+      const nth = ordinal(n);
+      const dep = ctx.approved[n - 1];
+      if (!dep) {
+        const more = n - ctx.approved.length;
         return {
           ...base,
           state: "locked",
           needsDeposit: true,
-          reason: `Make your first deposit${o.minDeposit ? ` of at least ${money(o.minDeposit)}` : ""} to unlock`,
+          reason:
+            n === 1
+              ? `Make your first deposit${o.minDeposit ? ` of at least ${money(o.minDeposit)}` : ""} to unlock`
+              : `Make your ${nth} deposit${o.minDeposit ? ` of at least ${money(o.minDeposit)}` : ""} to unlock${more > 1 ? ` (${more} more deposits)` : ""}`,
         };
-      if (first.credited < o.minDeposit)
+      }
+      if (dep.credited < o.minDeposit)
         return {
           ...base,
           state: "locked",
-          reason: `Your first deposit was below ${money(o.minDeposit)}`,
+          reason: `Your ${n === 1 ? "first" : nth} deposit was below ${money(o.minDeposit)}`,
         };
-      if (o.startsAt && approvedAt(first) < o.startsAt)
+      if (o.startsAt && approvedAt(dep) < o.startsAt)
         return {
           ...base,
           state: "locked",
-          reason: "Only for first deposits made after this offer started",
+          reason: `Only for ${n === 1 ? "first" : nth} deposits made after this offer started`,
         };
-      if (ctx.usedDeposits.has(first.id))
+      if (ctx.usedDeposits.has(dep.id))
         return {
           ...base,
           state: "locked",
-          reason: "Your first deposit already earned another bonus",
+          reason: `Your ${n === 1 ? "first" : nth} deposit already earned another bonus`,
         };
-      return done(first.credited, { depositId: first.id });
+      return done(dep.credited, { depositId: dep.id });
     }
     case "deposit": {
       const pick = [...ctx.approved]
@@ -507,6 +539,7 @@ const publicOffer = (o: Offer) => ({
   maxBonus: o.maxBonus,
   minDeposit: o.minDeposit,
   target: o.target,
+  depositNumber: depositNumberOf(o),
   wagerMultiplier: o.wagerMultiplier,
   maxClaimsPerUser: o.maxClaimsPerUser,
   startsAt: o.startsAt,
@@ -583,6 +616,8 @@ const claim = async (
   userId: string,
   input: Record<string, unknown>,
   meta: ClientMeta,
+  /** Automatic claims: pay only if the bonus is for this deposit, never an older one. */
+  onlyDepositId?: string,
 ): Promise<Result> => {
   const o = (await readOffers(kv)).find((x) => x.id === input.offerId);
   if (!o) return fail(404, "This offer is no longer available");
@@ -608,6 +643,8 @@ const claim = async (
     );
     if (status.state !== "claimable")
       return fail(409, status.reason || "This offer is not ready to claim");
+    if (onlyDepositId && status.depositId !== onlyDepositId)
+      return fail(409, "This offer is not for that deposit");
     if (o.promoCode && normCode(input.code) !== o.promoCode)
       return fail(400, "That promo code is not right");
 
@@ -696,41 +733,64 @@ const claim = async (
 };
 
 /**
- * Pay the first-deposit offer straight into the wallet when the player's first deposit is
- * approved, so nobody misses it by not opening the Offers page. It stacks with the referral bonus
- * (api/referral.ts). Offers that need a promo code are left for the player to claim. Runs the
- * normal claim, so every rule (minimum deposit, budget, one bonus per deposit, once per player)
- * still holds; offers the player can't claim are skipped. Returns the taka paid.
+ * Pay the deposit bonus straight into the wallet when a deposit is approved, so nobody misses one
+ * by not opening the Offers page. Covers every deposit offer: the ladder step for this deposit's
+ * number (first, 2nd, 3rd, …) and the reload "deposit" offers, which pay on every deposit. One
+ * deposit earns one offer bonus, so the biggest bonus this deposit qualifies for is paid. It stacks
+ * with the referral bonus (api/referral.ts). Offers that need a promo code are left for the player
+ * to claim. Runs the normal claim, so every rule (minimum deposit, window, budget, claim limits)
+ * still holds. Returns the taka paid.
  */
-export const autoClaimFirstDepositOffers = async (
+export const autoClaimDepositLadderOffers = async (
   kv: KV,
   userId: string,
   username: string,
-  /** The deposit request just approved: nothing is paid unless it is the player's first. */
+  /** The deposit request just approved: only a bonus for this deposit is paid. */
   depositId: string,
 ): Promise<number> => {
   const nowIso = new Date().toISOString();
-  const offers = (await readOffers(kv)).filter(
-    (o) => o.kind === "first_deposit" && !o.promoCode && visible(o, nowIso),
+  const ctx = await playerCtx(kv, userId);
+  const index = ctx.approved.findIndex((d) => d.id === depositId);
+  if (index < 0 || ctx.usedDeposits.has(depositId)) return 0;
+  const candidates = (await readOffers(kv)).filter(
+    (o) =>
+      !o.promoCode &&
+      visible(o, nowIso) &&
+      (o.kind === "deposit" || depositNumberOf(o) === index + 1),
   );
-  if (!offers.length) return 0;
-  if ((await playerCtx(kv, userId)).approved[0]?.id !== depositId) return 0;
-  let paid = 0;
-  for (const o of offers) {
-    const r = await claim(kv, userId, { offerId: o.id, username }, {
-      ip: "",
-      country: "",
-      device: "auto",
-    });
-    const amount =
-      r.status === 200 ? (r.body as { claim: OfferClaim }).claim.amount : 0;
-    if (amount > 0) {
-      paid += amount;
-      // Tells the app to announce it, like the referral bonus; the money is already in the wallet
-      await kv.incrby(`dep:p:${userId}`, amount);
-    }
+  if (!candidates.length) return 0;
+
+  // Rank by the bonus each offer would pay on this deposit, biggest first
+  const [spent, counts] = await Promise.all([
+    kv.mget(candidates.map((o) => K.spent(o.id))),
+    kv.mget(candidates.map((o) => K.count(o.id, userId))),
+  ]);
+  const ranked = (
+    await Promise.all(
+      candidates.map(async (o, i) => ({
+        o,
+        s: await statusOf(kv, o, ctx, nowIso, Number(spent[i]) || 0, Number(counts[i]) || 0),
+      })),
+    )
+  )
+    .filter(({ s }) => s.state === "claimable" && s.depositId === depositId)
+    .sort((a, b) => b.s.bonus - a.s.bonus);
+
+  for (const { o } of ranked) {
+    const r = await claim(
+      kv,
+      userId,
+      { offerId: o.id, username },
+      { ip: "", country: "", device: "auto" },
+      depositId,
+    );
+    if (r.status !== 200) continue; // e.g. budget just ran out: try the next best
+    const amount = (r.body as { claim: OfferClaim }).claim.amount;
+    // Tells the app to announce it, like the referral bonus; the money is already in the wallet
+    if (amount > 0) await kv.incrby(`dep:p:${userId}`, amount);
+    return amount;
   }
-  return paid;
+  return 0;
 };
 
 /* ------------------------------------------------------------------ admin */

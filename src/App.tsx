@@ -33,6 +33,7 @@ import { depositApi, type MyDeposits } from './deposit/client';
 import { broadcastLiveChange, onLiveChange, onRequestChange } from './deposit/bus';
 import { accountApi, ApiError, type UserStatus } from './account/client';
 import { WithdrawSheet } from './ui/WithdrawSheet';
+import { WithdrawOfferPopup } from './ui/WithdrawOfferPopup';
 import { soundEffects } from './utils/audio';
 import { BottomNav, type NavTab } from './ui/BottomNav';
 import { InfoSheet, SoonSheet, Toast } from './ui/Dialogs';
@@ -623,8 +624,13 @@ export default function App() {
     }
   }, [notify]);
 
-  // Check sooner while a deposit is waiting for review
-  const depositWaiting = !!deposits?.requests.some((r) => r.status === 'pending');
+  // Check sooner while a deposit is waiting for review, or a withdrawal offer is running
+  const depositWaiting = !!deposits?.requests.some((r) => r.status === 'pending') || (!!deposits?.task && !deposits.task.done);
+  // A withdrawal offer just completed: its bonus is already in the server wallet
+  const offerDone = !!deposits?.task?.done;
+  useEffect(() => {
+    if (offerDone) syncWalletRef.current();
+  }, [offerDone]);
   useEffect(() => {
     if (!walletReady) return;
     syncDeposits();
@@ -1145,6 +1151,14 @@ export default function App() {
         onRequested={(balance) => session && applyBalance(session.userId, balance)}
         onNotify={notify}
       />
+      {session && (
+        <WithdrawOfferPopup
+          task={deposits?.task}
+          showPill={!!navTab}
+          onPlay={play}
+          onDetails={openWithdraw}
+        />
+      )}
       {accountStatus.status === 'blocked' && session && (
         <div role="alert" className="fixed inset-x-0 top-0 z-[75] mx-auto max-w-[480px] bg-red-600 px-4 py-2 text-center text-sm font-semibold text-white">
           Your account is suspended{accountStatus.reason ? `: ${accountStatus.reason}` : ''}. Please contact customer service.

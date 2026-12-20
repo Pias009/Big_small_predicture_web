@@ -23,7 +23,7 @@ import { authorizeAdmin } from './_adminAuth.js';
 import { authUser, balancesOf } from './_wallet.js';
 import { getProfile } from './_users.js';
 import { handleDeposit, type DepositRequest, type WithdrawRequest } from './deposit.js';
-import { handleOffers } from './offers.js';
+import { handleOffers, ordinal } from './offers.js';
 import { readReferralConfig, type ReferralConfig } from './referral.js';
 
 /* ------------------------------------------------------------------ types */
@@ -51,7 +51,7 @@ interface ChatLine {
 }
 
 interface PublicOffer {
-  kind: 'first_deposit' | 'deposit' | 'turnover' | 'cashback' | 'free';
+  kind: 'first_deposit' | 'nth_deposit' | 'deposit' | 'turnover' | 'cashback' | 'free';
   title: string;
   description: string;
   bonusType: 'fixed' | 'percent';
@@ -59,6 +59,7 @@ interface PublicOffer {
   maxBonus: number;
   minDeposit: number;
   target: number;
+  depositNumber?: number;
   wagerMultiplier: number;
   endsAt: string | null;
   needsCode: boolean;
@@ -177,6 +178,8 @@ const OFFER_RULE = (o: PublicOffer) => {
   const when =
     o.kind === 'first_deposit'
       ? `on your first deposit${o.minDeposit ? ` of ${tk(o.minDeposit)} or more` : ''}`
+      : o.kind === 'nth_deposit'
+        ? `on your ${ordinal(o.depositNumber || 2)} deposit${o.minDeposit ? ` of ${tk(o.minDeposit)} or more` : ''}`
       : o.kind === 'deposit'
         ? `on a deposit${o.minDeposit ? ` of ${tk(o.minDeposit)} or more` : ''}`
         : o.kind === 'turnover'

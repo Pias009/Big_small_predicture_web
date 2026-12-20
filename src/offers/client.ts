@@ -1,7 +1,12 @@
 /** Client for /api/offers (see api/offers.ts): bonus offers for players, and the admin's offer manager. */
 
 export type OfferKind =
-  "first_deposit" | "deposit" | "turnover" | "cashback" | "free";
+  | "first_deposit"
+  | "nth_deposit"
+  | "deposit"
+  | "turnover"
+  | "cashback"
+  | "free";
 export type OfferState =
   | "claimable"
   | "join"
@@ -21,6 +26,8 @@ export interface OfferFields {
   maxBonus: number;
   minDeposit: number;
   target: number;
+  /** Deposit ladder: which approved deposit pays (1 = first, 2 = second, …). */
+  depositNumber?: number;
   wagerMultiplier: number;
   maxClaimsPerUser: number;
   startsAt: string | null;
@@ -187,7 +194,8 @@ export const offersApi = {
 };
 
 export const OFFER_KIND_LABEL: Record<OfferKind, string> = {
-  first_deposit: "First deposit",
+  first_deposit: "1st deposit",
+  nth_deposit: "2nd / 3rd+ deposit",
   deposit: "Deposit bonus",
   turnover: "Turnover",
   cashback: "Cashback",
@@ -195,6 +203,19 @@ export const OFFER_KIND_LABEL: Record<OfferKind, string> = {
 };
 
 const tk = (n: number) => `৳${Math.round(n).toLocaleString()}`;
+
+/** 1 → "1st", 2 → "2nd", 13 → "13th". */
+export const ordinal = (n: number) => {
+  const t = n % 100;
+  if (t >= 11 && t <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+};
+
+/** The kind's label, naming the step for a deposit-ladder offer ("3rd deposit"). */
+export const offerKindLabel = (o: Pick<OfferFields, "kind" | "depositNumber">) =>
+  o.kind === "nth_deposit"
+    ? `${ordinal(o.depositNumber || 2)} deposit`
+    : OFFER_KIND_LABEL[o.kind];
 
 /** One line saying what the offer pays, e.g. "100% up to ৳5,000" or "৳200". */
 export const bonusText = (
@@ -209,6 +230,8 @@ export const ruleText = (o: OfferFields) => {
   switch (o.kind) {
     case "first_deposit":
       return `On your first deposit${o.minDeposit ? ` of ${tk(o.minDeposit)} or more` : ""}`;
+    case "nth_deposit":
+      return `On your ${ordinal(o.depositNumber || 2)} deposit${o.minDeposit ? ` of ${tk(o.minDeposit)} or more` : ""}`;
     case "deposit":
       return `On a deposit${o.minDeposit ? ` of ${tk(o.minDeposit)} or more` : ""}`;
     case "turnover":

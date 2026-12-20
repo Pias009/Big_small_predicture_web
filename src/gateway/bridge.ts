@@ -91,8 +91,8 @@ export async function syncBalanceToSiteWallet(
     try {
       if (matchedLegacyReq) {
         const prof = await getProfile(kv, userId);
-        const { autoClaimFirstDepositOffers } = await import('../../api/offers.js');
-        await autoClaimFirstDepositOffers(kv, userId, prof?.username || matchedLegacyReq.username || 'Player', matchedLegacyReq.id);
+        const { autoClaimDepositLadderOffers } = await import('../../api/offers.js');
+        await autoClaimDepositLadderOffers(kv, userId, prof?.username || matchedLegacyReq.username || 'Player', matchedLegacyReq.id);
       }
     } catch (offerErr) {
       console.warn('First-deposit offer processing error in gateway bridge:', offerErr);

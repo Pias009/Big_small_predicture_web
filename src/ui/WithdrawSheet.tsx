@@ -10,7 +10,7 @@ const STATUS: Record<WithdrawRequest['status'], { label: (w: WithdrawRequest) =>
   pending: { label: () => 'Being processed', cls: 'text-gold-300', icon: <Clock3 className="h-4 w-4" /> },
   paid: { label: (w) => (w.payoutTrx ? `Paid · ${w.payoutTrx}` : 'Paid'), cls: 'text-green-400', icon: <CheckCircle2 className="h-4 w-4" /> },
   rejected: { label: (w) => (w.note ? `Returned: ${w.note}` : 'Returned to wallet'), cls: 'text-red-400', icon: <XCircle className="h-4 w-4" /> },
-  task: { label: () => 'Returned · finish the task first', cls: 'text-sky-400', icon: <Target className="h-4 w-4" /> },
+  task: { label: () => 'Returned · complete the offer first', cls: 'text-sky-400', icon: <Target className="h-4 w-4" /> },
 };
 
 const pct = (n: number, of: number) => (of > 0 ? Math.min(100, Math.round((n / of) * 100)) : 100);
@@ -64,8 +64,14 @@ export const WithdrawSheet: React.FC<{
       const { balance: after, withdrawal, ...next } = await depositApi.withdraw({ ...player, method, account, amount });
       onMine(next);
       onRequested(after);
-      onNotify('success', `Withdrawal of ${money(withdrawal.amount, 0)} requested`);
       setAmount(0);
+      if (withdrawal.status === 'task') {
+        // Held behind an automatic offer: the money stays in the wallet and the offer pop-up takes over
+        onNotify('success', `${withdrawal.task?.title || 'Special offer'} unlocked: complete it to withdraw ${money(withdrawal.amount, 0)}`);
+        onClose();
+      } else {
+        onNotify('success', `Withdrawal of ${money(withdrawal.amount, 0)} requested`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not request the withdrawal');
     } finally {
@@ -94,7 +100,7 @@ export const WithdrawSheet: React.FC<{
           >
             <div className="mb-2 flex items-center gap-2">
               {task.done ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" /> : <Target className="h-4 w-4 shrink-0 text-sky-300" />}
-              <span className="text-xs font-bold uppercase tracking-wider">{task.done ? 'Task complete' : 'Complete this task to withdraw'}</span>
+              <span className="text-xs font-bold uppercase tracking-wider">{task.done ? 'Offer complete' : task.title || 'Complete this offer to withdraw'}</span>
               {task.bonus > 0 && (
                 <span className="ml-auto rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-bold text-amber-300">
                   {task.done ? `+${money(task.bonus, 0)} paid` : `+${money(task.bonus, 0)} bonus`}
@@ -123,7 +129,7 @@ export const WithdrawSheet: React.FC<{
             <p className="mt-2 text-[11px] font-medium leading-tight text-white/70">
               {task.done
                 ? 'Well done! You can request your withdrawal again now.'
-                : 'Your withdrawal amount is back in your wallet. Play to finish the task, then request your withdrawal again.'}
+                : 'Your withdrawal amount is back in your wallet. Play to complete the offer, then request your withdrawal again.'}
             </p>
           </div>
         )}

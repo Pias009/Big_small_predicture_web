@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, BellRing, Check, Copy, Sparkles, Target, X } from 'lucide-react';
-import { depositApi, TX_LABEL, type DepositRequest, type PlayerSnapshot, type WithdrawRequest, type WithdrawTask } from '../../deposit/client';
+import { AlertTriangle, BellRing, Check, Copy, Gift, Pencil, Sparkles, Target, X } from 'lucide-react';
+import { depositApi, TX_LABEL, type AutoOfferRule, type DepositRequest, type PlayerSnapshot, type WithdrawRequest, type WithdrawTask } from '../../deposit/client';
 import { onRequestChange, type RequestEvent } from '../../deposit/bus';
 import { soundEffects } from '../../utils/audio';
 import { Badge, Button, Card, Dialog, Empty, ErrorNote, Field, inputCls, Loading, PageHeader, RefreshButton, Tabs, tk, useAction, useAdmin, WarnNote, when } from '../ui';
@@ -55,7 +55,7 @@ const TaskStatus: React.FC<{ t: WithdrawTask }> = ({ t }) => (
   <div className={`rounded-xl border px-3 py-2 text-xs ${t.done ? 'border-emerald-500/30 bg-emerald-950/20' : 'border-sky-500/30 bg-sky-950/20'}`}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="flex items-center gap-1.5 font-semibold text-slate-200">
-        <Target className="h-3.5 w-3.5 text-sky-300" /> Task: {taskGoal(t)}
+        <Target className="h-3.5 w-3.5 text-sky-300" /> Offer: {taskGoal(t)}
       </span>
       <span className={`font-semibold ${t.done ? 'text-emerald-400' : 'text-amber-400'}`}>{t.done ? '✓ Done' : 'In progress'}</span>
     </div>
@@ -160,18 +160,174 @@ const DepositCard: React.FC<{ r: DepositRequest; p?: PlayerSnapshot; onUser: (id
   );
 };
 
-const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (id: string) => void }> = ({ w, p, onUser }) => {
+/** A "% of the withdrawal" / "fixed ৳" switch for one number in the offer builder. */
+const ModeSwitch: React.FC<{ value: 'percent' | 'fixed'; onChange: (v: 'percent' | 'fixed') => void; label: string }> = ({ value, onChange, label }) => (
+  <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg border border-slate-700 p-0.5 text-xs">
+    {(
+      [
+        ['percent', '% of withdrawal'],
+        ['fixed', 'Fixed ৳'],
+      ] as const
+    ).map(([v, l]) => (
+      <button
+        key={v}
+        type="button"
+        role="radio"
+        aria-checked={value === v}
+        onClick={() => onChange(v)}
+        className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${value === v ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'}`}
+      >
+        {l}
+      </button>
+    ))}
+  </div>
+);
+
+/** Quick starting points for the offer builder. */
+const OFFER_PRESETS = [
+  { label: 'Turnover 100% → 5% bonus', wagerMode: 'percent', wager: '100', bonusMode: 'percent', bonus: '5' },
+  { label: 'Turnover 200% → 10% bonus', wagerMode: 'percent', wager: '200', bonusMode: 'percent', bonus: '10' },
+  { label: 'Turnover 300% → 20% bonus', wagerMode: 'percent', wager: '300', bonusMode: 'percent', bonus: '20' },
+] as const;
+
+/**
+ * Instead of paying, make the player an offer: wager more (a % of the withdrawal or a fixed amount)
+ * and/or place more bets, and get a bonus (a % of the withdrawal or a fixed amount). The withdrawal
+ * goes back to their wallet and the app shows them the offer in a pop-up until they finish it.
+ */
+const OfferDialog: React.FC<{ w: WithdrawRequest; open: boolean; onClose: () => void }> = ({ w, open, onClose }) => {
   const act = useAction();
-  const [dialog, setDialog] = useState<'pay' | 'reject' | 'task' | null>(null);
-  const [trx, setTrx] = useState('');
-  const [note, setNote] = useState('');
-  const [wager, setWager] = useState('');
+  const [title, setTitle] = useState('Special offer for you');
+  const [wagerMode, setWagerMode] = useState<'percent' | 'fixed'>('percent');
+  const [wager, setWager] = useState('100');
   const [rounds, setRounds] = useState('');
-  const [bonus, setBonus] = useState('');
-  const isAgent = w.userRole === 'agent' || p?.role === 'agent';
-  const digits = (v: string) => v.replace(/\D/g, '').slice(0, 8);
+  const [bonusMode, setBonusMode] = useState<'percent' | 'fixed'>('percent');
+  const [bonus, setBonus] = useState('5');
+  const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const decimal = (v: string) => v.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1').slice(0, 8);
+  const digits = (v: string) => v.replace(/\D/g, '').slice(0, 8);
+
+  // The same sums the server does, so the admin sees exactly what the player will get
+  const wagerTk = wagerMode === 'percent' ? Math.round((w.amount * (Number(wager) || 0)) / 100) : Number(wager) || 0;
+  const bonusTk = bonusMode === 'percent' ? Math.floor((w.amount * (Number(bonus) || 0)) / 100) : Number(bonus) || 0;
+  const bets = Number(rounds) || 0;
+  const valid = wagerTk > 0 || bets > 0;
+  const goal = [wagerTk ? `wager ${tk(wagerTk)} more` : '', bets ? `place ${bets.toLocaleString()} more bets` : ''].filter(Boolean).join(' and ');
+  const autoMessage = `Your ${tk(w.amount)} withdrawal is back in your wallet. ${goal ? `${goal[0].toUpperCase()}${goal.slice(1)}` : 'Complete the challenge'}${
+    bonusTk ? ` and get an extra ${tk(bonusTk)} bonus` : ''
+  }, then withdraw again.`;
+
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    const err = await act((k) =>
+      depositApi.taskWithdraw(
+        {
+          id: w.id,
+          ...(wagerMode === 'percent' ? { wagerPercent: Number(wager) || 0 } : { wager: Number(wager) || 0 }),
+          rounds: bets,
+          ...(bonusMode === 'percent' ? { bonusPercent: Number(bonus) || 0 } : { bonus: Number(bonus) || 0 }),
+          title: title.trim(),
+          note: (message.trim() || autoMessage).slice(0, 300),
+        },
+        k
+      )
+    );
+    setBusy(false);
+    if (err) setError(err);
+    else onClose();
+  };
+
+  return (
+    <Dialog open={open} onClose={onClose} title={`Make an offer on ${tk(w.amount)}`}>
+      <div className="space-y-4">
+        <p className="text-sm text-slate-400">
+          {tk(w.amount)} goes back to {w.username}'s wallet. They see this offer in a pop-up and can't withdraw again until they complete it. The bonus is paid automatically when they do.
+        </p>
+
+        <div className="flex flex-wrap gap-1.5">
+          {OFFER_PRESETS.map((pr) => (
+            <button
+              key={pr.label}
+              type="button"
+              onClick={() => {
+                setWagerMode(pr.wagerMode);
+                setWager(pr.wager);
+                setBonusMode(pr.bonusMode);
+                setBonus(pr.bonus);
+              }}
+              className="rounded-full border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:border-amber-500 hover:text-amber-200"
+            >
+              {pr.label}
+            </button>
+          ))}
+        </div>
+
+        <Field label="Offer title (pop-up headline)">
+          <input value={title} onChange={(e) => setTitle(e.target.value.slice(0, 60))} className={inputCls} />
+        </Field>
+
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-slate-200">Condition: turnover</p>
+            <ModeSwitch label="Turnover in" value={wagerMode} onChange={setWagerMode} />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label={wagerMode === 'percent' ? 'Wager more (% of withdrawal)' : 'Wager more (৳)'} hint={wagerTk ? `= ${tk(wagerTk)} to wager` : '0 = no turnover condition'}>
+              <input inputMode="decimal" value={wager} onChange={(e) => setWager(wagerMode === 'percent' ? decimal(e.target.value) : digits(e.target.value))} className={inputCls} />
+            </Field>
+            <Field label="And place more bets" hint="Optional. 0 = no bet count">
+              <input inputMode="numeric" value={rounds} onChange={(e) => setRounds(digits(e.target.value))} placeholder="e.g. 50" className={inputCls} />
+            </Field>
+          </div>
+        </div>
+
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-slate-200">Reward: bonus</p>
+            <ModeSwitch label="Bonus in" value={bonusMode} onChange={setBonusMode} />
+          </div>
+          <Field label={bonusMode === 'percent' ? 'Bonus (% of withdrawal)' : 'Bonus (৳)'} hint={bonusTk ? `= ${tk(bonusTk)} paid when done` : '0 = no bonus'}>
+            <input inputMode="decimal" value={bonus} onChange={(e) => setBonus(bonusMode === 'percent' ? decimal(e.target.value) : digits(e.target.value))} className={inputCls} />
+          </Field>
+        </div>
+
+        <Field label="Message to the player" hint="Leave empty to use the text below">
+          <textarea value={message} onChange={(e) => setMessage(e.target.value.slice(0, 300))} placeholder={autoMessage} className={`${inputCls} h-20 py-2`} />
+        </Field>
+
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-100">
+          <p className="flex items-center gap-1.5 font-semibold">
+            <Sparkles className="h-4 w-4" /> Player sees: {title.trim() || 'Special offer for you'}
+          </p>
+          <p className="mt-1 text-amber-100/80">{message.trim() || autoMessage}</p>
+        </div>
+
+        {error && <p className="text-sm text-rose-300">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={busy} disabled={!valid} onClick={send}>
+            <Gift className="h-4 w-4" /> Send offer
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  );
+};
+
+const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (id: string) => void }> = ({ w, p, onUser }) => {
+  const act = useAction();
+  const [dialog, setDialog] = useState<'pay' | 'reject' | 'offer' | null>(null);
+  const [trx, setTrx] = useState('');
+  const [note, setNote] = useState('');
+  const isAgent = w.userRole === 'agent' || p?.role === 'agent';
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The offer made on this withdrawal, while the player still has it
+  const myOffer = p?.task && p.task.withdrawalId === w.id ? p.task : null;
 
   const decide = async (approve: boolean) => {
     setBusy(true);
@@ -181,12 +337,12 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
     else setDialog(null);
   };
 
-  const setTask = async () => {
+  const cancelOffer = async () => {
+    if (!window.confirm(`Cancel this offer? ${w.username} can withdraw again right away and gets no bonus.`)) return;
     setBusy(true);
-    const err = await act((k) => depositApi.taskWithdraw({ id: w.id, wager: Number(wager) || 0, rounds: Number(rounds) || 0, bonus: Number(bonus) || 0, note }, k));
+    const err = await act((k) => depositApi.cancelTask(w.userId, k));
     setBusy(false);
     if (err) setError(err);
-    else setDialog(null);
   };
 
   return (
@@ -197,7 +353,12 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
             <button onClick={() => onUser(w.userId)} className="font-semibold text-white hover:text-amber-300">
               {w.username}
             </button>
-            {(w.userRole === 'agent' || p?.role === 'agent') && <Badge tone="blue">Agent Payout</Badge>}
+            {isAgent && <Badge tone="blue">Agent Payout</Badge>}
+            {w.auto && (
+              <Badge tone="amber">
+                <Sparkles className="h-3 w-3" /> Auto offer
+              </Badge>
+            )}
           </div>
           <p className="text-xs text-slate-500">{when(w.createdAt)}</p>
         </div>
@@ -223,22 +384,32 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
       {w.status === 'pending' ? (
         <div className="flex flex-wrap gap-2">
           <Button variant="green" onClick={() => setDialog('pay')} className="flex-1 sm:flex-none">
-            <Check className="h-4 w-4" /> Mark as paid
+            <Check className="h-4 w-4" /> Approve
+          </Button>
+          <Button variant="dangerGhost" onClick={() => setDialog('reject')} className="flex-1 sm:flex-none">
+            <X className="h-4 w-4" /> Reject
           </Button>
           {!isAgent && (
-            <Button onClick={() => setDialog('task')} className="flex-1 sm:flex-none">
-              <Target className="h-4 w-4" /> Set task
+            <Button variant="primary" onClick={() => setDialog('offer')} className="flex-1 sm:flex-none">
+              <Gift className="h-4 w-4" /> Offer
             </Button>
           )}
-          <Button variant="dangerGhost" onClick={() => setDialog('reject')} className="flex-1 sm:flex-none">
-            <X className="h-4 w-4" /> Reject & refund
-          </Button>
         </div>
       ) : w.status === 'task' ? (
-        <Badge tone="blue">
-          Task set · {w.task ? taskGoal(w.task) : ''}
-          {w.note ? ` · ${w.note}` : ''} · {w.reviewedAt && when(w.reviewedAt)}
-        </Badge>
+        myOffer ? (
+          <div className="space-y-2">
+            <TaskStatus t={myOffer} />
+            {!myOffer.done && (
+              <Button variant="dangerGhost" size="sm" busy={busy} onClick={cancelOffer}>
+                <X className="h-4 w-4" /> Cancel offer
+              </Button>
+            )}
+          </div>
+        ) : (
+          <Badge tone="blue">
+            Offer · {w.task ? taskGoal(w.task) : ''} · {w.reviewedAt && when(w.reviewedAt)}
+          </Badge>
+        )
       ) : (
         <Badge tone={w.status === 'paid' ? 'green' : 'red'}>
           {w.status === 'paid' ? `Paid · ${w.payoutTrx}` : `Refunded${w.note ? ` · ${w.note}` : ''}`} · {w.reviewedAt && when(w.reviewedAt)}
@@ -246,7 +417,7 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
       )}
       {error && <p className="text-sm text-rose-300">{error}</p>}
 
-      <Dialog open={dialog === 'pay'} onClose={() => setDialog(null)} title={`Mark ${tk(w.amount)} as paid`}>
+      <Dialog open={dialog === 'pay'} onClose={() => setDialog(null)} title={`Approve ${tk(w.amount)} withdrawal`}>
         <div className="space-y-3">
           <p className="text-sm text-slate-400">
             Send {tk(w.amount)} to {w.method} <span className="font-mono text-white">{w.account}</span> first, then enter the transaction ID of your payment.
@@ -258,39 +429,12 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
           <div className="flex justify-end gap-2">
             <Button onClick={() => setDialog(null)}>Cancel</Button>
             <Button variant="green" busy={busy} disabled={!trx} onClick={() => decide(true)}>
-              Mark as paid
+              Approve & mark paid
             </Button>
           </div>
         </div>
       </Dialog>
-      <Dialog open={dialog === 'task'} onClose={() => setDialog(null)} title="Set a task before paying">
-        <div className="space-y-3">
-          <p className="text-sm text-slate-400">
-            {tk(w.amount)} goes back to the player's wallet. They can withdraw again once they finish the task, counted from now. The new request comes back here for you to pay.
-          </p>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <Field label="Wager more (৳)">
-              <input inputMode="numeric" value={wager} onChange={(e) => setWager(digits(e.target.value))} placeholder="e.g. 5000" className={inputCls} />
-            </Field>
-            <Field label="Place more bets">
-              <input inputMode="numeric" value={rounds} onChange={(e) => setRounds(digits(e.target.value))} placeholder="e.g. 50" className={inputCls} />
-            </Field>
-            <Field label="Bonus when done (৳)">
-              <input inputMode="numeric" value={bonus} onChange={(e) => setBonus(digits(e.target.value))} placeholder="0 = none" className={inputCls} />
-            </Field>
-          </div>
-          <Field label="Message shown to the player">
-            <input value={note} onChange={(e) => setNote(e.target.value.slice(0, 140))} placeholder="e.g. Play a little more to unlock your bonus" className={inputCls} />
-          </Field>
-          {error && <p className="text-sm text-rose-300">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <Button onClick={() => setDialog(null)}>Cancel</Button>
-            <Button variant="green" busy={busy} disabled={!(Number(wager) > 0 || Number(rounds) > 0)} onClick={setTask}>
-              <Target className="h-4 w-4" /> Set task
-            </Button>
-          </div>
-        </div>
-      </Dialog>
+      {!isAgent && <OfferDialog w={w} open={dialog === 'offer'} onClose={() => setDialog(null)} />}
       <Dialog open={dialog === 'reject'} onClose={() => setDialog(null)} title="Reject withdrawal">
         <div className="space-y-3">
           <p className="text-sm text-slate-400">{tk(w.amount)} goes back to the player's wallet.</p>
@@ -307,6 +451,147 @@ const WithdrawCard: React.FC<{ w: WithdrawRequest; p?: PlayerSnapshot; onUser: (
         </div>
       </Dialog>
     </li>
+  );
+};
+
+/**
+ * The automatic withdrawal offer rule: when a player's withdrawals reach N× their deposits, the
+ * withdrawal is held and they get an offer (wager X× the amount for a bonus) instead. View + edit.
+ */
+const AutoOfferCard: React.FC<{ rule: AutoOfferRule }> = ({ rule }) => {
+  const act = useAction();
+  const [editing, setEditing] = useState(false);
+  const [enabled, setEnabled] = useState(rule.enabled);
+  const [ratio, setRatio] = useState(String(rule.ratio));
+  const [turnoverX, setTurnoverX] = useState(String(rule.turnoverX));
+  const [rounds, setRounds] = useState(rule.rounds ? String(rule.rounds) : '');
+  const [bonusPercent, setBonusPercent] = useState(String(rule.bonusPercent));
+  const [title, setTitle] = useState(rule.title);
+  const [note, setNote] = useState(rule.note);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const decimal = (v: string) => v.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1').slice(0, 7);
+  const digits = (v: string) => v.replace(/\D/g, '').slice(0, 6);
+
+  const startEdit = () => {
+    setEnabled(rule.enabled);
+    setRatio(String(rule.ratio));
+    setTurnoverX(String(rule.turnoverX));
+    setRounds(rule.rounds ? String(rule.rounds) : '');
+    setBonusPercent(String(rule.bonusPercent));
+    setTitle(rule.title);
+    setNote(rule.note);
+    setError(null);
+    setEditing(true);
+  };
+
+  // What the rule does, in words, from either the saved rule or the form
+  const shown = editing
+    ? { enabled, ratio: Number(ratio) || 0, turnoverX: Number(turnoverX) || 0, rounds: Number(rounds) || 0, bonusPercent: Number(bonusPercent) || 0 }
+    : rule;
+  const exDeposit = 1000;
+  const exAmount = Math.max(1, Math.ceil(exDeposit * shown.ratio));
+  const exWager = Math.round(exAmount * shown.turnoverX);
+  const exBonus = Math.floor((exAmount * shown.bonusPercent) / 100);
+  const goal = [shown.turnoverX ? `wager ${shown.turnoverX}× the withdrawal` : '', shown.rounds ? `place ${shown.rounds.toLocaleString()} bets` : ''].filter(Boolean).join(' and ');
+  const valid = Number(ratio) > 0 && (Number(turnoverX) > 0 || Number(rounds) > 0);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    const err = await act((k) =>
+      depositApi.saveAutoOffer(
+        {
+          enabled,
+          ratio: Number(ratio),
+          turnoverX: Number(turnoverX) || 0,
+          rounds: Number(rounds) || 0,
+          bonusPercent: Number(bonusPercent) || 0,
+          title: title.trim(),
+          note: note.trim(),
+        },
+        k
+      )
+    );
+    setBusy(false);
+    if (err) setError(err);
+    else setEditing(false);
+  };
+
+  return (
+    <div className={`mb-4 rounded-2xl border p-4 ${shown.enabled ? 'border-amber-500/40 bg-amber-500/5' : 'border-slate-800 bg-slate-900/70'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="flex items-center gap-2 font-semibold text-white">
+            <Sparkles className="h-4 w-4 text-amber-400" /> Automatic withdrawal offer
+            <Badge tone={shown.enabled ? 'green' : 'slate'}>{shown.enabled ? 'On' : 'Off'}</Badge>
+          </p>
+          <p className="mt-1 text-sm text-slate-300">
+            When a player's withdrawals reach <b className="text-amber-300">{shown.ratio}×</b> their deposits, the withdrawal is held and they get an offer: {goal || '—'}
+            {shown.bonusPercent ? (
+              <>
+                {' '}
+                for a <b className="text-amber-300">{shown.bonusPercent}%</b> bonus
+              </>
+            ) : null}
+            . After they complete it, their next withdrawal comes here as normal.
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Example: deposited {tk(exDeposit)}, asks to withdraw {tk(exAmount)} → must {exWager ? `wager ${tk(exWager)}` : ''}
+            {exWager && shown.rounds ? ' + ' : ''}
+            {shown.rounds ? `${shown.rounds.toLocaleString()} bets` : ''}
+            {exBonus ? `, gets ${tk(exBonus)} bonus` : ''}.
+          </p>
+        </div>
+        {!editing && (
+          <Button size="sm" onClick={startEdit}>
+            <Pencil className="h-3.5 w-3.5" /> Edit
+          </Button>
+        )}
+      </div>
+
+      {editing && (
+        <div className="mt-4 space-y-3 border-t border-slate-800 pt-4">
+          <label className="flex items-center gap-2 text-sm text-slate-200">
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-4 w-4 accent-amber-500" />
+            Rule is on
+          </label>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label="Trigger: withdrawals ÷ deposits ≥" hint="2 = withdrawing 2× what they deposited">
+              <input inputMode="decimal" value={ratio} onChange={(e) => setRatio(decimal(e.target.value))} className={inputCls} />
+            </Field>
+            <Field label="Turnover to complete (× amount)" hint={`1 = wager the withdrawal amount once${Number(turnoverX) ? '' : ' · 0 = none'}`}>
+              <input inputMode="decimal" value={turnoverX} onChange={(e) => setTurnoverX(decimal(e.target.value))} className={inputCls} />
+            </Field>
+            <Field label="And place bets" hint="Optional. Empty = no bet count">
+              <input inputMode="numeric" value={rounds} onChange={(e) => setRounds(digits(e.target.value))} placeholder="e.g. 50" className={inputCls} />
+            </Field>
+            <Field label="Bonus (% of withdrawal)" hint="0 = no bonus">
+              <input inputMode="decimal" value={bonusPercent} onChange={(e) => setBonusPercent(decimal(e.target.value))} className={inputCls} />
+            </Field>
+          </div>
+          <Field label="Offer title (pop-up headline)">
+            <input value={title} onChange={(e) => setTitle(e.target.value.slice(0, 60))} className={inputCls} />
+          </Field>
+          <Field label="Message to the player" hint="Empty = written from the numbers. You can use {amount} {wager} {bets} {bonus}.">
+            <textarea
+              value={note}
+              onChange={(e) => setNote(e.target.value.slice(0, 300))}
+              placeholder="Your {amount} is still in your wallet. Wager {wager} to earn an extra {bonus} bonus, then withdraw."
+              className={`${inputCls} h-20 py-2`}
+            />
+          </Field>
+          {error && <p className="text-sm text-rose-300">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <Button onClick={() => setEditing(false)}>Cancel</Button>
+            <Button variant="primary" busy={busy} disabled={!valid} onClick={save}>
+              <Check className="h-4 w-4" /> Save
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -419,6 +704,7 @@ export const RequestsPage: React.FC<{ onUser: (id: string) => void }> = ({ onUse
           </div>
         </div>
       )}
+      {data?.autoOffer && kind === 'withdrawals' && <AutoOfferCard rule={data.autoOffer} />}
       {!data ? (
         !error && <Loading />
       ) : kind === 'deposits' ? (

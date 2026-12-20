@@ -1,4 +1,4 @@
-/** Offers & bonuses: create deposit, first-deposit, turnover, cashback and free offers, and see who claimed them. */
+/** Offers & bonuses: create deposit, deposit-ladder (1st, 2nd, 3rd … deposit), turnover, cashback and free offers, and see who claimed them. */
 import React, { useMemo, useState } from "react";
 import {
   BadgePercent,
@@ -38,7 +38,9 @@ import {
 import {
   OFFER_KIND_LABEL,
   bonusText,
+  offerKindLabel,
   offersApi,
+  ordinal,
   ruleText,
   type AdminOffer,
   type OfferClaim,
@@ -49,6 +51,7 @@ import {
 
 const KIND_TONE: Record<OfferKind, Tone> = {
   first_deposit: "green",
+  nth_deposit: "green",
   deposit: "blue",
   turnover: "amber",
   cashback: "violet",
@@ -57,9 +60,11 @@ const KIND_TONE: Record<OfferKind, Tone> = {
 
 const KIND_HELP: Record<OfferKind, string> = {
   first_deposit:
-    "Bonus on the player's very first approved deposit. Once per player.",
+    "Bonus on the player's very first approved deposit. Paid automatically, once per player.",
+  nth_deposit:
+    "Bonus on the player's 2nd, 3rd, 4th … approved deposit. Make one offer per step (e.g. 2nd deposit 50%, 3rd deposit 30%). Paid automatically, once per player.",
   deposit:
-    "Bonus on an approved deposit made while the offer runs (reload bonus).",
+    "Bonus on every approved deposit made while the offer runs (reload bonus). Paid automatically. One deposit earns one offer bonus: the biggest it qualifies for.",
   turnover: "Player joins, then wagers the target amount to unlock the bonus.",
   cashback: "Player joins, then gets a share of their net loss back.",
   free: "A gift any member can claim, optionally after depositing a total amount. Good with a promo code.",
@@ -73,6 +78,16 @@ const PRESET: Record<OfferKind, Partial<OfferInput>> = {
     bonusValue: 100,
     maxBonus: 5000,
     minDeposit: 200,
+    wagerMultiplier: 3,
+    maxClaimsPerUser: 1,
+  },
+  nth_deposit: {
+    title: "2nd deposit bonus",
+    bonusType: "percent",
+    bonusValue: 50,
+    maxBonus: 3000,
+    minDeposit: 0,
+    depositNumber: 2,
     wagerMultiplier: 3,
     maxClaimsPerUser: 1,
   },
@@ -121,6 +136,7 @@ const blank = (kind: OfferKind): OfferInput => ({
   maxBonus: 0,
   minDeposit: 0,
   target: 0,
+  depositNumber: 0,
   wagerMultiplier: 0,
   maxClaimsPerUser: 1,
   totalBudget: 0,
@@ -217,7 +233,9 @@ const OfferEditor: React.FC<{
           ? `loses ${tk(basis)}`
           : k === "free"
             ? "claims it"
-            : `deposits ${tk(basis)}`;
+            : k === "nth_deposit"
+              ? `makes a ${ordinal(f.depositNumber || 2)} deposit of ${tk(basis)}`
+              : `deposits ${tk(basis)}`;
     return `A player who ${what} gets ${tk(bonus)}${f.wagerMultiplier > 0 ? ` and must wager ${tk(bonus * f.wagerMultiplier)} more before withdrawing` : ""}.`;
   })();
 
@@ -341,7 +359,38 @@ const OfferEditor: React.FC<{
 
         <Card title="Who qualifies">
           <div className="grid gap-3 sm:grid-cols-2">
-            {(k === "first_deposit" || k === "deposit" || k === "free") && (
+            {k === "nth_deposit" && (
+              <Field
+                label="Which deposit pays"
+                hint={`The player's ${ordinal(f.depositNumber || 2)} approved deposit`}
+              >
+                <select
+                  className={inputCls}
+                  value={f.depositNumber || 2}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    setF((p) => ({
+                      ...p,
+                      depositNumber: n,
+                      // Keep the preset title in step with the chosen deposit
+                      title: /^\d+(st|nd|rd|th) deposit bonus$/.test(p.title)
+                        ? `${ordinal(n)} deposit bonus`
+                        : p.title,
+                    }));
+                  }}
+                >
+                  {Array.from({ length: 19 }, (_, i) => i + 2).map((n) => (
+                    <option key={n} value={n}>
+                      {ordinal(n)} deposit
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            {(k === "first_deposit" ||
+              k === "nth_deposit" ||
+              k === "deposit" ||
+              k === "free") && (
               <Field
                 label={
                   k === "free"
@@ -387,7 +436,7 @@ const OfferEditor: React.FC<{
                 />
               </Field>
             )}
-            {k !== "first_deposit" && (
+            {k !== "first_deposit" && k !== "nth_deposit" && (
               <Field label="Claims per player" hint="0 = unlimited">
                 <input
                   className={inputCls}
@@ -803,7 +852,7 @@ export const OffersPage: React.FC<{ onUser: (id: string) => void }> = ({
                     <div className="min-w-0">
                       <div className="mb-1 flex flex-wrap items-center gap-1.5">
                         <Badge tone={KIND_TONE[o.kind]}>
-                          {OFFER_KIND_LABEL[o.kind]}
+                          {offerKindLabel(o)}
                         </Badge>
                         <Badge tone={p.tone}>{p.label}</Badge>
                         {o.promoCode && (

@@ -12,7 +12,7 @@ import {
   Wallet,
 } from "lucide-react";
 import {
-  OFFER_KIND_LABEL,
+  offerKindLabel,
   bonusText,
   offersApi,
   ruleText,
@@ -33,6 +33,7 @@ const KIND_STYLE: Record<
   { bg: string; Icon: React.FC<{ className?: string; strokeWidth?: number }> }
 > = {
   first_deposit: { bg: "from-[#0a9a52] to-[#5ee7a8]", Icon: Gift },
+  nth_deposit: { bg: "from-[#0a8f8a] to-[#6ee7d0]", Icon: Gift },
   deposit: { bg: "from-[#1f63e0] to-[#5ee0ff]", Icon: Wallet },
   turnover: { bg: "from-[#ff7a00] to-[#ffc21a]", Icon: TrendingUp },
   cashback: { bg: "from-[#7a35e8] to-[#ff5fa2]", Icon: Coins },
@@ -240,7 +241,7 @@ export const OffersList: React.FC<{
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="rounded-full bg-black/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">
-                    {OFFER_KIND_LABEL[o.kind]}
+                    {offerKindLabel(o)}
                   </span>
                   {deadline && (
                     <span className="rounded-full bg-black/20 px-2 py-0.5 text-[10px] font-bold">

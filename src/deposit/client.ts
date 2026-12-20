@@ -52,23 +52,48 @@ export interface WithdrawRequest {
   amount: number;
   status: 'pending' | 'paid' | 'rejected' | 'task';
   /** What the admin asked for instead of paying, when status is 'task'. */
-  task?: { wager: number; rounds: number; bonus: number };
+  task?: { wager: number; rounds: number; bonus: number; title?: string };
+  /** The offer came from the automatic rule, not from an admin. */
+  auto?: boolean;
   payoutTrx: string;
   note: string;
   createdAt: string;
   reviewedAt: string | null;
 }
 
+/**
+ * The automatic withdrawal offer (api/deposit.ts): when a player's withdrawals reach `ratio` × their
+ * deposits, the withdrawal is held and they must wager `turnoverX` × the amount (and `rounds` bets)
+ * for a `bonusPercent` % bonus before they can withdraw.
+ */
+export interface AutoOfferRule {
+  enabled: boolean;
+  ratio: number;
+  turnoverX: number;
+  rounds: number;
+  bonusPercent: number;
+  title: string;
+  note: string;
+  updatedAt: string | null;
+}
+
 /** A task the admin set before the player may withdraw again: wager and/or bets, for an optional bonus. */
 export interface WithdrawTask {
   id: string;
+  /** The withdrawal the offer was made on. */
+  withdrawalId: string;
   /** Taka to wager; 0 = no wagering condition. */
   wager: number;
   /** Bets to place; 0 = no bet-count condition. */
   rounds: number;
   /** Taka paid when done; 0 = none. */
   bonus: number;
+  /** Headline of the offer pop-up. */
+  title: string;
+  /** The admin's message to the player. */
   note: string;
+  /** The withdrawal the offer was made on, in taka (0 on older offers). */
+  withdrawAmount: number;
   progress: { staked: number; bets: number };
   done: boolean;
   createdAt: string;
@@ -126,6 +151,7 @@ export interface DepositAdminData {
   requests: DepositRequest[];
   withdrawals: WithdrawRequest[];
   players: Record<string, PlayerSnapshot>;
+  autoOffer: AutoOfferRule;
   totals: { pending: number; pendingAmount: number; approved: number; approvedAmount: number; rejected: number };
   withdrawTotals: { pending: number; pendingAmount: number; paid: number; paidAmount: number };
 }
@@ -213,18 +239,40 @@ export const depositApi = {
   },
   withdraw: async (input: DepositCredentials & { username: string; method: DepositMethod; account: string; amount: number }) => {
     const res = await call<MyDeposits & { withdrawal: WithdrawRequest; balance: number }>('withdraw', { body: input });
-    broadcastRequestChange({ action: 'withdraw_request', id: res.withdrawal.id, userId: input.userId, username: input.username, amount: input.amount, status: 'pending' });
+    broadcastRequestChange({
+      // Held behind an automatic offer: nothing new for the admin to review
+      action: res.withdrawal.status === 'task' ? 'withdraw_reviewed' : 'withdraw_request',
+      id: res.withdrawal.id,
+      userId: input.userId,
+      username: input.username,
+      amount: input.amount,
+      status: res.withdrawal.status,
+    });
     return res;
   },
+  /** Change the automatic withdrawal offer rule. */
+  saveAutoOffer: (rule: Omit<AutoOfferRule, 'updatedAt'>, adminKey: string) => call<{ autoOffer: AutoOfferRule }>('save-auto-offer', { body: rule, adminKey }),
   reviewWithdraw: async (input: { id: string; approve: boolean; payoutTrx?: string; note?: string }, adminKey: string) => {
     const res = await call<{ withdrawal: WithdrawRequest }>('review-withdraw', { body: input, adminKey });
     broadcastRequestChange({ action: 'withdraw_reviewed', id: res.withdrawal.id, userId: res.withdrawal.userId, username: res.withdrawal.username, status: res.withdrawal.status });
     return res;
   },
-  /** Hold a withdrawal behind a task instead of paying it: the amount goes back to the player's wallet. */
-  taskWithdraw: async (input: { id: string; wager: number; rounds: number; bonus: number; note?: string }, adminKey: string) => {
+  /**
+   * Make the player an offer instead of paying: the amount goes back to their wallet and they must
+   * finish the offer before withdrawing again. A percent is of the withdrawal amount.
+   */
+  taskWithdraw: async (
+    input: { id: string; wager?: number; wagerPercent?: number; rounds?: number; bonus?: number; bonusPercent?: number; title?: string; note?: string },
+    adminKey: string
+  ) => {
     const res = await call<{ withdrawal: WithdrawRequest }>('withdraw-task', { body: input, adminKey });
     broadcastRequestChange({ action: 'withdraw_reviewed', id: res.withdrawal.id, userId: res.withdrawal.userId, username: res.withdrawal.username, status: res.withdrawal.status });
+    return res;
+  },
+  /** Cancel an offer the player has not finished: their withdrawals are free again, no bonus. */
+  cancelTask: async (userId: string, adminKey: string) => {
+    const res = await call<{ cancelled: boolean }>('cancel-task', { body: { userId }, adminKey });
+    broadcastRequestChange({ action: 'withdraw_reviewed', userId, status: 'task' });
     return res;
   },
 };

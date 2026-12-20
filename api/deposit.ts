@@ -20,11 +20,19 @@
  * admin rejects it; "paid" means the admin has sent the money and noted their transaction ID.
  *   POST ?action=withdraw         { userId, secret, username, method, account, amount }
  *   POST ?action=review-withdraw  header x-admin-key  { id, approve, payoutTrx?, note? }
- *   POST ?action=withdraw-task    header x-admin-key  { id, wager?, rounds?, bonus?, note? }
+ *   POST ?action=withdraw-task    header x-admin-key  { id, wager?, wagerPercent?, rounds?, bonus?, bonusPercent?, title?, note? }
+ *   POST ?action=cancel-task      header x-admin-key  { userId }
+ *   POST ?action=save-auto-offer  header x-admin-key  { enabled, ratio, turnoverX, rounds, bonusPercent, title, note }
  *
- * Instead of paying or rejecting, the admin can set the player a task: wager ৳X more and/or place
- * N more bets, optionally for a ৳ bonus. The withdrawal goes back to the wallet, further withdrawals
- * wait until the task is done, the bonus is paid on completion, and the player then asks again.
+ * Automatic offer (AutoOfferRule): when a player's withdrawals reach `ratio` × their deposits, the
+ * withdrawal is held behind an offer straight away (no admin needed): wager `turnoverX` × the amount
+ * for a `bonusPercent` % bonus. Once it is done, their next withdrawal goes to the admin as normal.
+ *
+ * Instead of paying or rejecting, the admin can make the player an offer: wager ৳X more (or X% of
+ * the withdrawal) and/or place N more bets, for a ৳ bonus (or a % of the withdrawal). The withdrawal
+ * goes back to the wallet, the app shows the player the offer in a pop-up, further withdrawals wait
+ * until it is done, the bonus is paid on completion, and the player then asks again. The admin can
+ * cancel an offer that is still running, which frees the player's withdrawals without a bonus.
  *
  * A player proves who they are with the same per-account secret the referral service uses; the
  * first request for an account registers it. Storage: see _store.ts.
@@ -99,8 +107,10 @@ export interface WithdrawRequest {
   account: string;
   amount: number;
   status: 'pending' | 'paid' | 'rejected' | 'task';
-  /** What the admin asked for instead of paying, when status is 'task'. */
-  task?: { wager: number; rounds: number; bonus: number };
+  /** What the admin offered instead of paying, when status is 'task'. */
+  task?: { wager: number; rounds: number; bonus: number; title?: string };
+  /** The offer came from the automatic rule (AutoOfferRule), not from an admin. */
+  auto?: boolean;
   /** The admin's own transaction ID once paid. */
   payoutTrx: string;
   note: string;
@@ -119,7 +129,12 @@ export interface WithdrawTask {
   rounds: number;
   /** Taka credited when the task is done; 0 = none. */
   bonus: number;
+  /** Headline of the offer pop-up the player sees. */
+  title?: string;
+  /** The admin's message to the player. */
   note: string;
+  /** The withdrawal amount the offer was made on, in taka. */
+  withdrawAmount?: number;
   /** The player's totals when the task was set: progress counts from here. */
   baseStaked: number;
   baseBets: number;
@@ -128,13 +143,54 @@ export interface WithdrawTask {
   completedAt: string | null;
 }
 
+export const DEFAULT_OFFER_TITLE = 'Special offer for you';
+
+/**
+ * The automatic withdrawal offer. When a player's withdrawals (paid + waiting + the one they are
+ * asking for) reach `ratio` × what they have deposited, the withdrawal is not sent to the admin:
+ * the money stays in their wallet and they get an offer instead. To complete it they wager
+ * `turnoverX` × the withdrawal amount (and place `rounds` bets, if set); they then get a bonus of
+ * `bonusPercent` % of the withdrawal and their next withdrawal goes to the admin as normal.
+ * The admin edits this rule on the Requests page.
+ */
+export interface AutoOfferRule {
+  enabled: boolean;
+  /** Withdrawals ÷ deposits at which the offer kicks in, e.g. 2 = withdrawing twice what they deposited. */
+  ratio: number;
+  /** Turnover to complete the offer, as a multiple of the withdrawal amount (1 = wager the amount once). */
+  turnoverX: number;
+  /** Bets to place as well; 0 = no bet-count condition. */
+  rounds: number;
+  /** Bonus paid on completion, as a percent of the withdrawal amount; 0 = no bonus. */
+  bonusPercent: number;
+  /** Pop-up headline. */
+  title: string;
+  /** Message to the player; empty = a message written from the numbers. May use {amount} {wager} {bets} {bonus}. */
+  note: string;
+  updatedAt: string | null;
+}
+
+export const DEFAULT_AUTO_OFFER: AutoOfferRule = {
+  enabled: true,
+  ratio: 2,
+  turnoverX: 1,
+  rounds: 0,
+  bonusPercent: 5,
+  title: DEFAULT_OFFER_TITLE,
+  note: '',
+  updatedAt: null,
+};
+
 /** A task as the player and admin see it, with progress. */
 export interface WithdrawTaskView {
   id: string;
+  withdrawalId: string;
   wager: number;
   rounds: number;
   bonus: number;
+  title: string;
   note: string;
+  withdrawAmount: number;
   progress: { staked: number; bets: number };
   done: boolean;
   createdAt: string;
@@ -156,6 +212,7 @@ const K = {
   withdrawReviewed: (id: string) => `wd:rv:${id}`,
   task: (userId: string) => `wd:task:${userId}`,
   taskPaid: (taskId: string) => `wd:taskpaid:${taskId}`,
+  autoOffer: 'wd:autooffer',
 };
 
 const parse = <T>(raw: string | null | undefined): T | null => {
@@ -347,10 +404,13 @@ const viewTask = (t: WithdrawTask, stats: { staked: number; bets: number } | und
   const bets = t.status === 'done' ? t.rounds : Math.max(0, (stats?.bets ?? 0) - t.baseBets);
   return {
     id: t.id,
+    withdrawalId: t.withdrawalId,
     wager: t.wager,
     rounds: t.rounds,
     bonus: t.bonus,
+    title: t.title || DEFAULT_OFFER_TITLE,
     note: t.note,
+    withdrawAmount: t.withdrawAmount ?? 0,
     progress: { staked: Math.min(staked, t.wager), bets: Math.min(bets, t.rounds) },
     done: t.status === 'done' || (staked >= t.wager && bets >= t.rounds),
     createdAt: t.createdAt,
@@ -379,16 +439,18 @@ const settleTask = async (kv: KV, userId: string): Promise<WithdrawTaskView | nu
   if (t.status === 'done' || !view.done) return view;
   // Completed now: only the first caller pays the bonus
   if (!(await kv.setnx(K.taskPaid(t.id), '1'))) return view;
+  // Cancelled by the admin in the meantime: nothing to pay
+  const current = await readTask(kv, userId);
+  if (!current || current.id !== t.id) return current ? viewTask(current, stats) : null;
   const done: WithdrawTask = { ...t, status: 'done', completedAt: new Date().toISOString() };
   await kv.set(K.task(userId), JSON.stringify(done));
   const profile = await getProfile(kv, userId);
   const username = profile?.username || 'Player';
   if (t.bonus > 0) {
-    await walletCredit(kv, userId, t.bonus, 'withdraw_task_bonus', t.id, `Withdrawal task bonus ৳${t.bonus}`);
-    // Tells the app to announce it; the money is already in the wallet
-    await kv.incrby(K.pending(userId), t.bonus);
+    // The app announces it with its own pop-up (WithdrawOfferPopup) and refreshes the balance
+    await walletCredit(kv, userId, t.bonus, 'withdraw_task_bonus', t.id, `Withdrawal offer bonus ৳${t.bonus}`);
   }
-  await track(kv, userId, username, 'withdraw_task', `Task done${t.bonus ? ` · bonus ৳${t.bonus} paid` : ''}: you can withdraw again`);
+  await track(kv, userId, username, 'withdraw_task', `Offer complete${t.bonus ? ` · bonus ৳${t.bonus} paid` : ''}: you can withdraw again`);
   return viewTask(done, stats);
 };
 
@@ -397,6 +459,109 @@ const taskRemaining = (t: WithdrawTaskView) => {
   if (t.progress.staked < t.wager) parts.push(`wager ৳${(t.wager - t.progress.staked).toLocaleString()} more`);
   if (t.progress.bets < t.rounds) parts.push(`place ${(t.rounds - t.progress.bets).toLocaleString()} more bets`);
   return parts.join(' and ');
+};
+
+/* ------------------------------------------------------------------ automatic withdrawal offer */
+
+const numIn = (v: unknown, lo: number, hi: number, fallback: number) => {
+  const n = Number(v);
+  return v !== undefined && v !== null && v !== '' && Number.isFinite(n) && n >= lo && n <= hi ? Math.round(n * 100) / 100 : fallback;
+};
+
+export const readAutoOffer = async (kv: KV): Promise<AutoOfferRule> => {
+  const saved = parse<Partial<AutoOfferRule>>(await kv.get(K.autoOffer)) ?? {};
+  const d = DEFAULT_AUTO_OFFER;
+  return {
+    enabled: typeof saved.enabled === 'boolean' ? saved.enabled : d.enabled,
+    ratio: numIn(saved.ratio, 0.1, 1000, d.ratio),
+    turnoverX: numIn(saved.turnoverX, 0, 100, d.turnoverX),
+    rounds: Math.floor(numIn(saved.rounds, 0, 100_000, d.rounds)),
+    bonusPercent: numIn(saved.bonusPercent, 0, 1000, d.bonusPercent),
+    title: text(saved.title, 60) || d.title,
+    note: text(saved.note, 300),
+    updatedAt: typeof saved.updatedAt === 'string' ? saved.updatedAt : null,
+  };
+};
+
+const saveAutoOffer = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const bad = (v: unknown, lo: number, hi: number) => {
+    const n = Number(v);
+    return v === undefined || v === null || v === '' || !Number.isFinite(n) || n < lo || n > hi;
+  };
+  if (bad(input.ratio, 0.1, 1000)) return fail(400, 'The trigger must be between 0.1x and 1000x of deposits');
+  if (bad(input.turnoverX, 0, 100)) return fail(400, 'Turnover must be between 0x and 100x of the withdrawal');
+  if (bad(input.rounds ?? 0, 0, 100_000) || !Number.isInteger(Number(input.rounds ?? 0))) return fail(400, 'Bets must be a whole number up to 100,000');
+  if (bad(input.bonusPercent ?? 0, 0, 1000)) return fail(400, 'Bonus must be between 0% and 1000%');
+  if (!(Number(input.turnoverX) > 0) && !(Number(input.rounds) > 0)) return fail(400, 'Set a turnover, a number of bets, or both');
+  const rule: AutoOfferRule = {
+    enabled: input.enabled !== false,
+    ratio: Math.round(Number(input.ratio) * 100) / 100,
+    turnoverX: Math.round(Number(input.turnoverX) * 100) / 100,
+    rounds: Number(input.rounds ?? 0),
+    bonusPercent: Math.round(Number(input.bonusPercent ?? 0) * 100) / 100,
+    title: text(input.title, 60) || DEFAULT_OFFER_TITLE,
+    note: text(input.note, 300),
+    updatedAt: new Date().toISOString(),
+  };
+  await kv.set(K.autoOffer, JSON.stringify(rule));
+  return ok({ autoOffer: rule });
+};
+
+/** The player's message for an automatic offer: the admin's text with {amount} {wager} {bets} {bonus} filled in, or one written from the numbers. */
+const autoOfferNote = (rule: AutoOfferRule, amount: number, wager: number, rounds: number, bonus: number) => {
+  const tk = (n: number) => `৳${n.toLocaleString()}`;
+  if (rule.note) {
+    return rule.note
+      .replace(/\{amount\}/g, tk(amount))
+      .replace(/\{wager\}/g, tk(wager))
+      .replace(/\{bets\}/g, rounds.toLocaleString())
+      .replace(/\{bonus\}/g, tk(bonus))
+      .slice(0, 300);
+  }
+  const goal = [wager ? `wager ${tk(wager)}` : '', rounds ? `place ${rounds.toLocaleString()} bets` : ''].filter(Boolean).join(' and ');
+  return `Your ${tk(amount)} is still in your wallet. ${goal[0].toUpperCase()}${goal.slice(1)}${bonus ? ` to earn an extra ${tk(bonus)} bonus` : ''}, then withdraw.`;
+};
+
+/**
+ * Whether this withdrawal should become an offer: the rule is on, and the player's withdrawals
+ * (paid + waiting + this one) reach `ratio` × their deposits. Returns the offer's numbers, or null.
+ */
+const autoOfferFor = async (kv: KV, userId: string, amount: number, earlier: WithdrawRequest[]) => {
+  const rule = await readAutoOffer(kv);
+  if (!rule.enabled) return null;
+  const [stats] = await statsOf(kv, [userId]);
+  const deposited = stats?.deposited ?? 0;
+  const waiting = earlier.filter((w) => w.status === 'pending').reduce((s, w) => s + w.amount, 0);
+  const withdrawing = (stats?.withdrawn ?? 0) + waiting + amount;
+  if (withdrawing < rule.ratio * deposited) return null;
+  const wager = Math.round(amount * rule.turnoverX);
+  const rounds = rule.rounds;
+  if (!wager && !rounds) return null;
+  const bonus = Math.floor((amount * rule.bonusPercent) / 100);
+  return { rule, deposited, withdrawing, wager, rounds, bonus, note: autoOfferNote(rule, amount, wager, rounds, bonus), stats };
+};
+
+/** Put a player's withdrawals behind an offer; progress counts from now. Replaces any offer they had. */
+const startTask = async (
+  kv: KV,
+  w: WithdrawRequest,
+  o: { wager: number; rounds: number; bonus: number; title: string; note: string },
+  stats?: { staked: number; bets: number }
+) => {
+  const base = stats ?? (await statsOf(kv, [w.userId]))[0];
+  const task: WithdrawTask = {
+    id: randomUUID(),
+    withdrawalId: w.id,
+    ...o,
+    withdrawAmount: w.amount,
+    baseStaked: base?.staked ?? 0,
+    baseBets: base?.bets ?? 0,
+    status: 'active',
+    createdAt: new Date().toISOString(),
+    completedAt: null,
+  };
+  await kv.set(K.task(w.userId), JSON.stringify(task));
+  return task;
 };
 
 const mine = async (kv: KV, userId: string) => {
@@ -553,10 +718,11 @@ const review = async (kv: KV, input: Record<string, unknown>): Promise<Result> =
     } catch (bonusErr) {
       console.error('[deposit referral bonus error]', bonusErr);
     }
-    // First-deposit offer bonus, on top of the referral bonus (imported here: offers.ts imports this file)
+    // Deposit offer bonus (1st, 2nd, 3rd … and reload offers on every deposit), on top of the referral bonus
+    // (imported here: offers.ts imports this file)
     try {
-      const { autoClaimFirstDepositOffers } = await import('./offers.js');
-      await autoClaimFirstDepositOffers(kv, req.userId, req.username, req.id);
+      const { autoClaimDepositLadderOffers } = await import('./offers.js');
+      await autoClaimDepositLadderOffers(kv, req.userId, req.username, req.id);
     } catch (offerErr) {
       console.error('[deposit first-deposit offer error]', offerErr);
     }
@@ -592,7 +758,7 @@ export const requestWithdrawal = async (kv: KV, input: Record<string, unknown>, 
   // A task the admin set on an earlier withdrawal must be done first
   const task = userRole !== 'agent' ? await settleTask(kv, userId) : null;
   if (task && !task.done) {
-    return fail(400, `Finish your withdrawal task first: ${taskRemaining(task)}.`);
+    return fail(400, `Complete your withdrawal offer first: ${taskRemaining(task)}.`);
   }
 
   // Check deposit turnover requirement for players before creating withdrawal request
@@ -615,6 +781,48 @@ export const requestWithdrawal = async (kv: KV, input: Record<string, unknown>, 
   const waiting = earlierWithdrawals.filter((w) => w.status === 'pending').length;
   const maxPending = userRole === 'agent' ? 5 : MAX_PENDING_WITHDRAWALS;
   if (waiting >= maxPending) return fail(429, 'You already have withdrawals waiting. Please wait for them to be paid.');
+
+  // Taking out `ratio` × what they put in: hold the withdrawal behind an offer instead of sending it
+  // to the admin. Skipped right after an offer is completed, so that withdrawal goes through.
+  const offer = userRole !== 'agent' && !task?.done ? await autoOfferFor(kv, userId, amount, earlierWithdrawals) : null;
+  if (offer) {
+    const [balance] = await balancesOf(kv, [userId]);
+    if (balance < amount) return fail(409, 'Not enough balance for this withdrawal');
+    const now = new Date().toISOString();
+    const held: WithdrawRequest = {
+      id: randomUUID(),
+      userId,
+      username,
+      userRole,
+      method,
+      account,
+      amount,
+      status: 'task',
+      task: { wager: offer.wager, rounds: offer.rounds, bonus: offer.bonus, title: offer.rule.title },
+      auto: true,
+      payoutTrx: '',
+      note: offer.note,
+      createdAt: now,
+      reviewedAt: now,
+    };
+    await kv.setnx(K.withdrawReviewed(held.id), 'task');
+    await startTask(kv, held, { wager: offer.wager, rounds: offer.rounds, bonus: offer.bonus, title: offer.rule.title, note: offer.note }, offer.stats);
+    await kv.set(K.withdrawal(held.id), JSON.stringify(held));
+    await kv.rpush(K.withdrawals, held.id);
+    await kv.rpush(K.myWithdrawals(userId), held.id);
+    const ratio = offer.deposited > 0 ? `${(offer.withdrawing / offer.deposited).toFixed(1)}×` : 'no';
+    const goal = [offer.wager ? `wager ৳${offer.wager.toLocaleString()}` : '', offer.rounds ? `${offer.rounds.toLocaleString()} bets` : ''].filter(Boolean).join(' + ');
+    await track(
+      kv,
+      userId,
+      username,
+      'withdraw_task',
+      `Auto offer on ${method} ৳${amount}: withdrawals ৳${offer.withdrawing.toLocaleString()} = ${ratio} deposits (৳${offer.deposited.toLocaleString()}) · task: ${goal}${offer.bonus ? ` for ৳${offer.bonus} bonus` : ''}`,
+      meta
+    );
+    emitDepositEvent({ action: 'withdraw_reviewed', id: held.id, userId, username, amount, status: 'task' });
+    return ok({ withdrawal: held, balance, ...(await mine(kv, userId)) });
+  }
 
   const id = randomUUID();
   // The money leaves the wallet now, so it can't be bet or withdrawn twice while waiting
@@ -696,41 +904,53 @@ const taskWithdraw = async (kv: KV, input: Record<string, unknown>): Promise<Res
   const profile = await getProfile(kv, w.userId);
   if (w.userRole === 'agent' || profile?.role === 'agent') return fail(400, 'Tasks are for players, not agent payouts');
 
-  const wager = intIn(input.wager, 10_000_000);
+  // A percent is of the withdrawal amount; it wins over a fixed amount when both are sent
+  const pct = (v: unknown, max: number) => {
+    if (v === undefined || v === null || v === '') return 0;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= max ? n : -1;
+  };
+  const wagerPercent = pct(input.wagerPercent, 10_000);
+  const bonusPercent = pct(input.bonusPercent, 1_000);
+  if (wagerPercent < 0) return fail(400, 'Turnover % must be between 0 and 10000');
+  if (bonusPercent < 0) return fail(400, 'Bonus % must be between 0 and 1000');
+  const wager = wagerPercent > 0 ? Math.round((w.amount * wagerPercent) / 100) : intIn(input.wager, 10_000_000);
   const rounds = intIn(input.rounds, 100_000);
-  const bonus = intIn(input.bonus, 1_000_000);
+  const bonus = bonusPercent > 0 ? Math.floor((w.amount * bonusPercent) / 100) : intIn(input.bonus, 1_000_000);
   if (wager < 0) return fail(400, 'The wager must be a whole amount of taka');
   if (rounds < 0) return fail(400, 'The number of bets must be a whole number');
   if (bonus < 0) return fail(400, 'The bonus must be a whole amount of taka');
   if (!wager && !rounds) return fail(400, 'Set an amount to wager, a number of bets, or both');
-  const note = text(input.note, 140);
+  const note = text(input.note, 300);
+  const title = text(input.title, 60) || DEFAULT_OFFER_TITLE;
 
   if (!(await kv.setnx(K.withdrawReviewed(id), 'task'))) return fail(409, 'This withdrawal was just reviewed');
 
-  const [stats] = await statsOf(kv, [w.userId]);
   const now = new Date().toISOString();
-  const task: WithdrawTask = {
-    id: randomUUID(),
-    withdrawalId: id,
-    wager,
-    rounds,
-    bonus,
-    note,
-    baseStaked: stats?.staked ?? 0,
-    baseBets: stats?.bets ?? 0,
-    status: 'active',
-    createdAt: now,
-    completedAt: null,
-  };
-  await kv.set(K.task(w.userId), JSON.stringify(task));
+  await startTask(kv, w, { wager, rounds, bonus, title, note });
 
-  const done: WithdrawRequest = { ...w, status: 'task', task: { wager, rounds, bonus }, note, reviewedAt: now };
+  const done: WithdrawRequest = { ...w, status: 'task', task: { wager, rounds, bonus, title }, note, reviewedAt: now };
   await kv.set(K.withdrawal(id), JSON.stringify(done));
-  await walletCredit(kv, w.userId, w.amount, 'withdraw_refund', id, 'Withdrawal on hold: complete the task, then withdraw again');
+  await walletCredit(kv, w.userId, w.amount, 'withdraw_refund', id, 'Withdrawal on hold: complete the offer, then withdraw again');
   const goal = [wager ? `wager ৳${wager.toLocaleString()}` : '', rounds ? `${rounds.toLocaleString()} bets` : ''].filter(Boolean).join(' + ');
   await track(kv, w.userId, w.username, 'withdraw_task', `${w.method} ৳${w.amount} returned to wallet · task: ${goal}${bonus ? ` for ৳${bonus} bonus` : ''}${note ? ` · ${note}` : ''}`);
   emitDepositEvent({ action: 'withdraw_reviewed', id: done.id, userId: w.userId, username: w.username, status: done.status });
   return ok({ withdrawal: done });
+};
+
+/** Withdraw an offer the player has not finished yet: their withdrawals are free again, no bonus is paid. */
+const cancelTask = async (kv: KV, input: Record<string, unknown>): Promise<Result> => {
+  const userId = String(input.userId ?? '');
+  const t = await readTask(kv, userId);
+  if (!t) return fail(404, 'This player has no offer');
+  if (t.status === 'done') return fail(409, 'The player has already completed this offer');
+  // Stops a completion racing with the cancel from paying the bonus
+  if (!(await kv.setnx(K.taskPaid(t.id), 'cancelled'))) return fail(409, 'The player has just completed this offer');
+  await kv.del(K.task(userId));
+  const profile = await getProfile(kv, userId);
+  await track(kv, userId, profile?.username || 'Player', 'withdraw_task', 'Offer cancelled by admin: you can withdraw again');
+  emitDepositEvent({ action: 'withdraw_reviewed', id: t.withdrawalId, userId, username: profile?.username || 'Player', status: 'task' });
+  return ok({ cancelled: true });
 };
 
 /** What the admin needs to judge a request: the player's server-side money history. */
@@ -785,6 +1005,7 @@ const admin = async (kv: KV, kind: StorageKind): Promise<Result> => {
     requests,
     withdrawals,
     players,
+    autoOffer: await readAutoOffer(kv),
     withdrawTotals: {
       pending: withdrawals.filter((w) => w.status === 'pending').length,
       pendingAmount: withdrawals.filter((w) => w.status === 'pending').reduce((s, w) => s + w.amount, 0),
@@ -811,11 +1032,11 @@ export async function handleDeposit(
 ): Promise<Result> {
   const { kv, kind } = getStore();
   try {
-    if (['admin', 'save-account', 'delete-account', 'review', 'review-withdraw', 'withdraw-task'].includes(action)) {
+    if (['admin', 'save-account', 'delete-account', 'review', 'review-withdraw', 'withdraw-task', 'cancel-task', 'save-auto-offer'].includes(action)) {
       const required: ('requests' | 'payments' | 'overview')[] =
         action === 'save-account' || action === 'delete-account'
           ? ['payments']
-          : action === 'review' || action === 'review-withdraw' || action === 'withdraw-task'
+          : ['review', 'review-withdraw', 'withdraw-task', 'cancel-task', 'save-auto-offer'].includes(action)
             ? ['requests']
             : ['requests', 'payments', 'overview'];
       const auth = await authorizeAdmin(kv, adminKey, required);
@@ -825,6 +1046,8 @@ export async function handleDeposit(
       if (action === 'delete-account') return deleteAccount(kv, input);
       if (action === 'review-withdraw') return reviewWithdraw(kv, input);
       if (action === 'withdraw-task') return taskWithdraw(kv, input);
+      if (action === 'cancel-task') return cancelTask(kv, input);
+      if (action === 'save-auto-offer') return saveAutoOffer(kv, input);
       return review(kv, input);
     }
 
